@@ -24,6 +24,10 @@ from urllib.parse import urljoin, urlparse, urlencode
 from bs4 import BeautifulSoup
 from tqdm import tqdm
 from sentence_transformers import SentenceTransformer
+import google.generativeai as genai
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(__file__), "backend", ".env"))
 
 # ─── Configuration ────────────────────────────────────────────────────────────
 
@@ -49,6 +53,38 @@ CRAWL_SECTIONS: list[str] | None = [
 OUTPUT_CHUNKS      = "chunks.json"
 OUTPUT_EMBEDDINGS  = "embeddings.npy"
 CRAWL_CACHE_FILE   = "crawl_cache.json"   # tracks visited URLs for resume
+
+# ─── Tagging ──────────────────────────────────────────────────────────────────
+
+GEMINI_MODEL   = "gemini-2.5-flash"
+TAG_BATCH_SIZE = 20   # chunks per Gemini call
+
+# Fixed vocabulary — Gemini must pick only from these tags.
+# Keeping it canonical prevents synonym drift and makes BM25 matching reliable.
+CANONICAL_TAGS = [
+    # Yoga paths
+    "raja_yoga", "karma_yoga", "bhakti_yoga", "jnana_yoga",
+    # Mind & meditation
+    "mind_control", "meditation", "concentration", "pranayama", "samadhi",
+    # Core Vedantic concepts
+    "brahman", "atman", "maya", "karma", "dharma", "vedanta",
+    # Devotion & God
+    "devotion", "prayer", "divine_mother", "god_realization",
+    "grace", "surrender", "incarnation",
+    # Character & inner life
+    "renunciation", "detachment", "ego", "desire", "attachment",
+    "purity", "discrimination", "self_control",
+    # Struggles & emotions
+    "suffering", "fear", "anger", "grief", "doubt", "temptation",
+    # Practice & daily life
+    "spiritual_practice", "daily_life", "service", "work", "discipline",
+    # Relationships & society
+    "householder", "celibacy", "compassion", "relationships",
+    # Teaching & transmission
+    "teacher_disciple", "parable", "scripture",
+    # Liberation
+    "self_realization", "liberation", "spiritual_experience",
+]
 
 SKIP_EXTENSIONS = {
     ".pdf", ".xlsx", ".xls", ".doc", ".docx",
@@ -137,6 +173,90 @@ def chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
         if len(chunk.split()) >= 30:   # skip tiny fragments
             chunks.append(chunk)
     return chunks
+
+
+# ─── LLM Tagging ─────────────────────────────────────────────────────────────
+
+def tag_chunks_batch(chunks: list[str], gemini_model) -> list[list[str]]:
+    """
+    Send a batch of chunks to Gemini and return a list of tag lists.
+    Each tag list contains 3-6 tags chosen from CANONICAL_TAGS.
+    Falls back to [] for any chunk that can't be parsed.
+    """
+    tag_list_str = ", ".join(CANONICAL_TAGS)
+    passages = "\n\n".join(
+        f"[{i+1}] {c[:300]}" for i, c in enumerate(chunks)
+    )
+    prompt = f"""\
+You are tagging passages from the spiritual teachings of Sri Ramakrishna, Swami Vivekananda, and Sri Sarada Devi.
+
+Choose 3-6 tags for each passage from ONLY this list:
+{tag_list_str}
+
+Output exactly one line per passage in this format (number: tag1, tag2, tag3):
+1: tag1, tag2, tag3
+2: tag1, tag2
+
+Passages:
+{passages}"""
+
+    try:
+        response = gemini_model.generate_content(
+            prompt,
+            generation_config={"max_output_tokens": 512},
+        )
+        raw = response.text.strip()
+        results: list[list[str]] = [[] for _ in chunks]
+        valid = set(CANONICAL_TAGS)
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or ":" not in line:
+                continue
+            num_part, _, tags_part = line.partition(":")
+            try:
+                idx = int(num_part.strip()) - 1
+            except ValueError:
+                continue
+            if 0 <= idx < len(chunks):
+                tags = [t.strip() for t in tags_part.split(",")]
+                results[idx] = [t for t in tags if t in valid]
+        return results
+    except Exception as e:
+        print(f"  [tagging] batch failed: {e}")
+        return [[] for _ in chunks]
+
+
+def tag_all_chunks(chunks: list[str], metadata: list[dict]) -> None:
+    """
+    Tag every chunk in-place (sets metadata[i]['tags']).
+    Skips chunks that already have tags (for resumability).
+    Processes in batches of TAG_BATCH_SIZE with a short delay between calls.
+    """
+    api_key = os.environ.get("GOOGLE_API_KEY", "")
+    if not api_key:
+        print("⚠  GOOGLE_API_KEY not set — skipping LLM tagging.")
+        return
+
+    genai.configure(api_key=api_key)
+    model = genai.GenerativeModel(GEMINI_MODEL)
+
+    # Find chunks that still need tagging
+    untagged = [i for i, m in enumerate(metadata) if not m.get("tags")]
+    if not untagged:
+        print("   → All chunks already tagged.")
+        return
+
+    print(f"🏷  Tagging {len(untagged):,} chunks in batches of {TAG_BATCH_SIZE}…")
+    batches = [untagged[i:i+TAG_BATCH_SIZE] for i in range(0, len(untagged), TAG_BATCH_SIZE)]
+
+    for b_num, batch_idxs in enumerate(tqdm(batches, unit="batch")):
+        batch_chunks = [chunks[i] for i in batch_idxs]
+        tag_lists = tag_chunks_batch(batch_chunks, model)
+        for idx, tags in zip(batch_idxs, tag_lists):
+            metadata[idx]["tags"] = tags
+        # Brief pause to stay within rate limits
+        if b_num < len(batches) - 1:
+            time.sleep(0.5)
 
 
 # ─── Crawl ────────────────────────────────────────────────────────────────────
@@ -262,6 +382,9 @@ def build_index(pages: list[dict]):
             })
 
     print(f"   → {len(all_chunks):,} chunks from {len(pages):,} pages")
+
+    # Tag every chunk with canonical concept labels via Gemini
+    tag_all_chunks(all_chunks, all_metadata)
 
     # Build a page lookup: url → {title, text}
     # Full page text is stored so app.py can serve coherent passages

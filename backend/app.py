@@ -284,7 +284,7 @@ def load_index():
 # ─── Semantic Search + Reranking ─────────────────────────────────────────────
 
 def search(query: str, chunks, metadata, embeddings, embed_model,
-           person_indices, reranker, bm25,
+           person_indices, reranker, bm25, bm25_tags,
            person_filter: str = None, is_passage: bool = False,
            top_k: int = TOP_K, top_k_final: int = TOP_K_FINAL) -> list[dict]:
     """
@@ -301,9 +301,12 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
     # Semantic scores across all chunks
     sem_scores = embeddings @ q_emb
 
-    # BM25 scores
+    # BM25 scores — full text
     tokens = re.findall(r'\w+', query.lower())
     bm25_scores = np.array(bm25.get_scores(tokens), dtype="float32")
+
+    # BM25 scores — canonical tags (normalised concept matching)
+    tag_scores = np.array(bm25_tags.get_scores(tokens), dtype="float32") if bm25_tags else np.zeros(len(chunks))
 
     # Person filter: mask out irrelevant chunks with -inf so they rank last
     if person_filter and person_filter in person_indices:
@@ -311,18 +314,25 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
         mask[person_indices[person_filter]] = True
         sem_scores  = np.where(mask, sem_scores,  -np.inf)
         bm25_scores = np.where(mask, bm25_scores, -np.inf)
+        tag_scores  = np.where(mask, tag_scores,  -np.inf)
 
     # Top-K from each retriever
     sem_top  = np.argsort(sem_scores)[::-1][:top_k]
     bm25_top = np.argsort(bm25_scores)[::-1][:top_k]
+    tag_top  = np.argsort(tag_scores)[::-1][:top_k]
 
-    # Reciprocal Rank Fusion (RRF, k=60)
-    RRF_K    = 60
+    # Reciprocal Rank Fusion (RRF, k=60) across all three signals
+    RRF_K     = 60
     sem_rank  = {int(i): r for r, i in enumerate(sem_top)}
     bm25_rank = {int(i): r for r, i in enumerate(bm25_top)}
-    all_idxs  = set(sem_top.tolist()) | set(bm25_top.tolist())
+    tag_rank  = {int(i): r for r, i in enumerate(tag_top)}
+    all_idxs  = set(sem_top.tolist()) | set(bm25_top.tolist()) | set(tag_top.tolist())
     rrf = {
-        idx: 1 / (RRF_K + sem_rank.get(idx, top_k)) + 1 / (RRF_K + bm25_rank.get(idx, top_k))
+        idx: (
+            1 / (RRF_K + sem_rank.get(idx,  top_k)) +
+            1 / (RRF_K + bm25_rank.get(idx, top_k)) +
+            1 / (RRF_K + tag_rank.get(idx,  top_k))
+        )
         for idx in all_idxs
     }
     top_indices = sorted(rrf.keys(), key=lambda i: rrf[i], reverse=True)[:top_k]
@@ -389,7 +399,7 @@ CORS(app, origins=[
 ])
 
 # Globals populated at startup
-_chunks = _metadata = _embeddings = _embed_model = _pages = _person_indices = _reranker = _bm25 = None
+_chunks = _metadata = _embeddings = _embed_model = _pages = _person_indices = _reranker = _bm25 = _bm25_tags = None
 
 
 @app.route("/health")
@@ -493,7 +503,7 @@ def search_endpoint():
 
     is_hyde = search_query != query
     results  = search(search_query, _chunks, _metadata, _embeddings,
-                      _embed_model, _person_indices, _reranker, _bm25,
+                      _embed_model, _person_indices, _reranker, _bm25, _bm25_tags,
                       person_filter, is_passage=is_hyde)
     cards    = generate_card_content(query, results)
 
@@ -536,7 +546,7 @@ def chat():
 
     is_hyde = search_query != question
     results = search(search_query, _chunks, _metadata, _embeddings,
-                     _embed_model, _person_indices, _reranker, _bm25,
+                     _embed_model, _person_indices, _reranker, _bm25, _bm25_tags,
                      person_filter, is_passage=is_hyde)
     context = build_context(results)
     sources = [{"title": r["title"], "url": r["url"]} for r in results]
@@ -601,7 +611,7 @@ def chat():
 # ─── Startup (also called by gunicorn) ───────────────────────────────────────
 
 def _startup():
-    global _chunks, _metadata, _embeddings, _pages, _person_indices, _embed_model, _reranker, _bm25
+    global _chunks, _metadata, _embeddings, _pages, _person_indices, _embed_model, _reranker, _bm25, _bm25_tags
 
     missing = []
     if not os.environ.get("GOOGLE_API_KEY"):      missing.append("GOOGLE_API_KEY")
@@ -624,6 +634,12 @@ def _startup():
     tokenized = [re.findall(r'\w+', c.lower()) for c in _chunks]
     _bm25 = BM25Okapi(tokenized)
     print("✅")
+    print("🏷  Building tag BM25 index…", end=" ", flush=True)
+    tag_strings = [" ".join(m.get("tags", [])) for m in _metadata]
+    tokenized_tags = [re.findall(r'\w+', s) for s in tag_strings]
+    _bm25_tags = BM25Okapi(tokenized_tags) if any(tokenized_tags) else None
+    tagged = sum(1 for m in _metadata if m.get("tags"))
+    print(f"✅  ({tagged:,}/{len(_metadata):,} chunks tagged)")
     print("\n🌸 Backend ready\n")
 
 
