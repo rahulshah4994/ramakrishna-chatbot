@@ -1,0 +1,14 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body { font-family: "Inter", system-ui, sans-serif; }
+}
+
+@layer utilities {
+  .scrollbar-thin::-webkit-scrollbar        { width: 5px; }
+  .scrollbar-thin::-webkit-scrollbar-track  { background: transparent; }
+  .scrollbar-thin::-webkit-scrollbar-thumb  { background: #d6c5b0; border-radius: 99px; }
+}

@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sri Ramakrishna & Swami Vivekananda — AI Chatbot</title>
+
+  <style>
+    /* ── Reset & Variables ──────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --saffron:       #e8832a;
+      --saffron-light: #f4a455;
+      --saffron-pale:  #fdf3e7;
+      --maroon:        #7b2d2d;
+      --maroon-dark:   #5a1f1f;
+      --cream:         #faf6ef;
+      --text:          #2c1f14;
+      --text-muted:    #7a6652;
+      --border:        #e4d5c0;
+      --bubble-user:   #7b2d2d;
+      --bubble-bot:    #ffffff;
+      --shadow:        0 2px 16px rgba(0,0,0,.10);
+      --radius:        14px;
+    }
+
+    html, body {
+      height: 100%;
+      font-family: "Georgia", "Times New Roman", serif;
+      background: var(--cream);
+      color: var(--text);
+    }
+
+    /* ── Layout ─────────────────────────────────────────────────── */
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      max-width: 860px;
+      margin: 0 auto;
+    }
+
+    /* ── Header ─────────────────────────────────────────────────── */
+    .header {
+      background: linear-gradient(135deg, var(--maroon-dark) 0%, var(--maroon) 60%, #a83e3e 100%);
+      color: #fff;
+      padding: 18px 28px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      box-shadow: var(--shadow);
+      flex-shrink: 0;
+    }
+
+    .header-lotus {
+      font-size: 2.2rem;
+      line-height: 1;
+      filter: drop-shadow(0 1px 3px rgba(0,0,0,.4));
+    }
+
+    .header-text h1 {
+      font-size: 1.18rem;
+      font-weight: 700;
+      letter-spacing: .3px;
+      color: var(--saffron-light);
+    }
+
+    .header-text p {
+      font-size: .78rem;
+      color: rgba(255,255,255,.7);
+      font-family: system-ui, sans-serif;
+      margin-top: 2px;
+    }
+
+    .header-badge {
+      margin-left: auto;
+      background: rgba(255,255,255,.12);
+      border: 1px solid rgba(255,255,255,.25);
+      color: rgba(255,255,255,.85);
+      border-radius: 20px;
+      padding: 4px 12px;
+      font-size: .72rem;
+      font-family: system-ui, sans-serif;
+      white-space: nowrap;
+    }
+
+    /* ── Messages area ───────────────────────────────────────────── */
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      scroll-behavior: smooth;
+    }
+
+    /* ── Welcome card ────────────────────────────────────────────── */
+    .welcome {
+      background: var(--saffron-pale);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 28px;
+      text-align: center;
+      max-width: 640px;
+      align-self: center;
+    }
+
+    .welcome h2 {
+      font-size: 1.05rem;
+      color: var(--maroon);
+      margin-bottom: 8px;
+    }
+
+    .welcome p {
+      font-size: .88rem;
+      color: var(--text-muted);
+      line-height: 1.6;
+      font-family: system-ui, sans-serif;
+    }
+
+    .welcome .quote {
+      margin: 14px 0 10px;
+      font-style: italic;
+      color: var(--maroon);
+      font-size: .95rem;
+      border-left: 3px solid var(--saffron);
+      padding-left: 14px;
+      text-align: left;
+    }
+
+    .suggestions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+      justify-content: center;
+    }
+
+    .suggestion-btn {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 6px 14px;
+      font-size: .8rem;
+      color: var(--maroon);
+      cursor: pointer;
+      font-family: system-ui, sans-serif;
+      transition: background .2s, border-color .2s;
+    }
+
+    .suggestion-btn:hover {
+      background: var(--saffron-pale);
+      border-color: var(--saffron);
+    }
+
+    /* ── Message bubbles ─────────────────────────────────────────── */
+    .msg {
+      display: flex;
+      gap: 10px;
+      max-width: 82%;
+    }
+
+    .msg.user {
+      align-self: flex-end;
+      flex-direction: row-reverse;
+    }
+
+    .msg.bot {
+      align-self: flex-start;
+    }
+
+    .avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .msg.user .avatar {
+      background: var(--bubble-user);
+      color: #fff;
+    }
+
+    .msg.bot .avatar {
+      background: var(--saffron-pale);
+      border: 1px solid var(--border);
+      color: var(--maroon);
+    }
+
+    .bubble {
+      padding: 12px 16px;
+      border-radius: var(--radius);
+      line-height: 1.65;
+      font-size: .93rem;
+    }
+
+    .msg.user .bubble {
+      background: var(--bubble-user);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg.bot .bubble {
+      background: var(--bubble-bot);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+      box-shadow: 0 1px 4px rgba(0,0,0,.06);
+    }
+
+    .bubble p { margin-bottom: .55em; }
+    .bubble p:last-child { margin-bottom: 0; }
+
+    /* Typing cursor */
+    .cursor {
+      display: inline-block;
+      width: 2px;
+      height: 1em;
+      background: var(--saffron);
+      vertical-align: text-bottom;
+      animation: blink .7s step-end infinite;
+      margin-left: 1px;
+    }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: 0; }
+    }
+
+    /* ── Sources ─────────────────────────────────────────────────── */
+    .sources {
+      margin-top: 10px;
+      padding: 8px 12px;
+      background: var(--saffron-pale);
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-family: system-ui, sans-serif;
+    }
+
+    .sources-label {
+      font-size: .72rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: .8px;
+      margin-bottom: 5px;
+    }
+
+    .sources a {
+      display: block;
+      font-size: .78rem;
+      color: var(--maroon);
+      text-decoration: none;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      padding: 1px 0;
+    }
+
+    .sources a:hover { text-decoration: underline; }
+
+    /* ── Error bubble ────────────────────────────────────────────── */
+    .error-bubble {
+      background: #fff0f0;
+      border: 1px solid #f5c6c6;
+      color: #9b2020;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: .88rem;
+      font-family: system-ui, sans-serif;
+    }
+
+    /* ── Input bar ───────────────────────────────────────────────── */
+    .input-bar {
+      padding: 14px 20px 18px;
+      background: #fff;
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .input-row {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      background: var(--cream);
+      border: 1.5px solid var(--border);
+      border-radius: 24px;
+      padding: 6px 8px 6px 18px;
+      transition: border-color .2s, box-shadow .2s;
+    }
+
+    .input-row:focus-within {
+      border-color: var(--saffron);
+      box-shadow: 0 0 0 3px rgba(232,131,42,.12);
+    }
+
+    #question {
+      flex: 1;
+      border: none;
+      background: transparent;
+      resize: none;
+      font-family: system-ui, sans-serif;
+      font-size: .93rem;
+      color: var(--text);
+      outline: none;
+      max-height: 120px;
+      min-height: 24px;
+      line-height: 1.5;
+      padding: 4px 0;
+    }
+
+    #question::placeholder { color: #b5a090; }
+
+    #send-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: var(--saffron);
+      border: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: background .2s, transform .1s;
+    }
+
+    #send-btn:hover { background: var(--saffron-light); }
+    #send-btn:active { transform: scale(.93); }
+    #send-btn:disabled { background: #d4c4b4; cursor: not-allowed; }
+
+    #send-btn svg { fill: #fff; }
+
+    .input-hint {
+      text-align: center;
+      font-size: .72rem;
+      color: var(--text-muted);
+      margin-top: 8px;
+      font-family: system-ui, sans-serif;
+    }
+
+    /* ── Scrollbar ───────────────────────────────────────────────── */
+    .messages::-webkit-scrollbar { width: 6px; }
+    .messages::-webkit-scrollbar-track { background: transparent; }
+    .messages::-webkit-scrollbar-thumb { background: #d0bfad; border-radius: 3px; }
+
+    /* ── Filter bar ─────────────────────────────────────────────── */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 20px;
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    .filter-label {
+      font-size: .75rem;
+      color: var(--text-muted);
+      font-family: system-ui, sans-serif;
+      white-space: nowrap;
+    }
+
+    .filter-pill {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 13px;
+      border-radius: 20px;
+      border: 1.5px solid var(--border);
+      background: #fff;
+      font-size: .8rem;
+      font-family: system-ui, sans-serif;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all .18s;
+      white-space: nowrap;
+    }
+
+    .filter-pill:hover {
+      border-color: var(--saffron);
+      color: var(--maroon);
+    }
+
+    .filter-pill.active {
+      background: var(--maroon);
+      border-color: var(--maroon);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    .filter-pill .pill-icon { font-size: .95rem; }
+
+    /* ── Mode toggle ─────────────────────────────────────────────── */
+    .mode-toggle {
+      margin-left: auto;
+      display: flex;
+      background: var(--cream);
+      border: 1.5px solid var(--border);
+      border-radius: 20px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .mode-btn {
+      padding: 5px 13px;
+      font-size: .78rem;
+      font-family: system-ui, sans-serif;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all .18s;
+      white-space: nowrap;
+    }
+
+    .mode-btn.active {
+      background: var(--saffron);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    .mode-btn:disabled {
+      opacity: .4;
+      cursor: not-allowed;
+    }
+
+    /* Conversation mode indicator in input area */
+    .converse-banner {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      background: linear-gradient(90deg, #fdf0e0, #fff8f0);
+      border-bottom: 1px solid var(--border);
+      font-size: .78rem;
+      font-family: system-ui, sans-serif;
+      color: var(--maroon);
+    }
+
+    .converse-banner.visible { display: flex; }
+    .converse-banner strong { font-weight: 600; }
+
+    /* ── Responsive ──────────────────────────────────────────────── */
+    @media (max-width: 600px) {
+      .msg { max-width: 94%; }
+      .header { padding: 14px 16px; }
+      .messages { padding: 16px 12px; }
+      .input-bar { padding: 10px 12px 14px; }
+      .filter-bar { padding: 8px 12px; }
+    }
+  </style>
+</head>
+
+<body>
+<div class="app">
+
+  <!-- Header -->
+  <header class="header">
+    <div class="header-lotus">🪷</div>
+    <div class="header-text">
+      <h1>Sri Ramakrishna &amp; Swami Vivekananda</h1>
+      <p>AI Chatbot · Powered by ramakrishnavivekananda.info</p>
+    </div>
+    <div class="header-badge">Gemini · RAG</div>
+  </header>
+
+  <!-- Filter bar -->
+  <div class="filter-bar">
+    <span class="filter-label">Filter by:</span>
+    <button class="filter-pill active" data-person="" onclick="setFilter(this)">
+      <span class="pill-icon">🌐</span> All
+    </button>
+    <button class="filter-pill" data-person="vivekananda" onclick="setFilter(this)">
+      <span class="pill-icon">🧘</span> Swami Vivekananda
+    </button>
+    <button class="filter-pill" data-person="ramakrishna" onclick="setFilter(this)">
+      <span class="pill-icon">🪷</span> Sri Ramakrishna
+    </button>
+    <button class="filter-pill" data-person="sarada" onclick="setFilter(this)">
+      <span class="pill-icon">🌸</span> Ma Sarada
+    </button>
+
+    <!-- Mode toggle: only meaningful when a person is selected -->
+    <div class="mode-toggle" id="mode-toggle">
+      <button class="mode-btn active" id="mode-qa"       onclick="setMode('qa')"      title="Get scholarly answers based on the texts">📖 Q&amp;A</button>
+      <button class="mode-btn"        id="mode-converse" onclick="setMode('converse')" title="Speak directly with the selected person" disabled>💬 Conversation</button>
+    </div>
+  </div>
+
+  <!-- Conversation mode banner (shown below filter bar when active) -->
+  <div class="converse-banner" id="converse-banner">
+    <span>💬</span>
+    <span>Conversation mode — you are speaking directly with <strong id="persona-name">—</strong>. Ask a personal question.</span>
+  </div>
+
+  <!-- Messages -->
+  <div class="messages" id="messages">
+
+    <!-- Welcome card -->
+    <div class="welcome" id="welcome-card">
+      <h2>॥ Jai Sri Ramakrishna ॥</h2>
+      <p>
+        Ask any question about the teachings, life, parables, and philosophy of
+        <strong>Sri Ramakrishna</strong> and <strong>Swami Vivekananda</strong>.
+        All answers are grounded in the texts at
+        <a href="https://www.ramakrishnavivekananda.info" target="_blank" style="color:var(--maroon)">
+          ramakrishnavivekananda.info
+        </a>.
+      </p>
+      <div class="quote">
+        "The more we come out and do good to others, the more our hearts will be purified,
+        and God will be in them." — Swami Vivekananda
+      </div>
+      <div class="suggestions">
+        <button class="suggestion-btn" onclick="fillQuestion(this)">What is Vedanta?</button>
+        <button class="suggestion-btn" onclick="fillQuestion(this)">Who was Sri Ramakrishna?</button>
+        <button class="suggestion-btn" onclick="fillQuestion(this)">Explain karma yoga</button>
+        <button class="suggestion-btn" onclick="fillQuestion(this)">What is the goal of human life according to Vivekananda?</button>
+        <button class="suggestion-btn" onclick="fillQuestion(this)">Tell me about the Gospel of Sri Ramakrishna</button>
+        <button class="suggestion-btn" onclick="fillQuestion(this)">What did Vivekananda say about meditation?</button>
+      </div>
+    </div>
+
+  </div><!-- /messages -->
+
+  <!-- Input bar -->
+  <div class="input-bar">
+    <div class="input-row">
+      <textarea
+        id="question"
+        placeholder="Ask about the teachings of Sri Ramakrishna or Swami Vivekananda…"
+        rows="1"
+        autocomplete="off"
+        spellcheck="true"
+      ></textarea>
+      <button id="send-btn" onclick="sendMessage()" title="Send">
+        <svg width="18" height="18" viewBox="0 0 24 24">
+          <path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/>
+        </svg>
+      </button>
+    </div>
+    <div class="input-hint">Press <kbd style="font-family:monospace">Enter</kbd> to send · <kbd style="font-family:monospace">Shift+Enter</kbd> for new line</div>
+  </div>
+
+</div><!-- /app -->
+
+<script>
+  // ── State ────────────────────────────────────────────────────────────────
+  let history      = [];    // [{role, content}, …] for multi-turn context
+  let isStreaming  = false;
+  let activePerson = "";    // '' = all, 'vivekananda' | 'ramakrishna' | 'sarada'
+  let activeMode   = "qa";  // 'qa' | 'converse'
+
+  const PERSONA_LABELS = {
+    vivekananda: "Swami Vivekananda",
+    ramakrishna: "Sri Ramakrishna",
+    sarada:      "Ma Sarada",
+  };
+
+  const PERSONA_PLACEHOLDERS = {
+    vivekananda: "Ask Swami Vivekananda a question…",
+    ramakrishna: "Ask Sri Ramakrishna a question…",
+    sarada:      "Ask Ma Sarada a question…",
+  };
+
+  // ── DOM refs ──────────────────────────────────────────────────────────────
+  const messagesEl = document.getElementById("messages");
+  const questionEl = document.getElementById("question");
+  const sendBtn    = document.getElementById("send-btn");
+  const welcomeCard = document.getElementById("welcome-card");
+
+  // ── Auto-grow textarea ────────────────────────────────────────────────────
+  questionEl.addEventListener("input", () => {
+    questionEl.style.height = "auto";
+    questionEl.style.height = Math.min(questionEl.scrollHeight, 120) + "px";
+  });
+
+  questionEl.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  // ── Person filter ─────────────────────────────────────────────────────────
+  function setFilter(btn) {
+    document.querySelectorAll(".filter-pill").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    activePerson = btn.dataset.person;
+    history = [];   // reset conversation when filter changes
+
+    // Enable/disable the Conversation mode button
+    const converseBtn = document.getElementById("mode-converse");
+    if (activePerson) {
+      converseBtn.disabled = false;
+      converseBtn.title = `Speak directly with ${PERSONA_LABELS[activePerson]}`;
+    } else {
+      converseBtn.disabled = true;
+      // Drop back to Q&A if "All" is selected while in converse mode
+      if (activeMode === "converse") setMode("qa");
+    }
+
+    updateUI();
+  }
+
+  // ── Mode toggle ───────────────────────────────────────────────────────────
+  function setMode(mode) {
+    activeMode = mode;
+    history = [];   // reset conversation when mode changes
+    document.getElementById("mode-qa").classList.toggle("active", mode === "qa");
+    document.getElementById("mode-converse").classList.toggle("active", mode === "converse");
+    updateUI();
+  }
+
+  // ── Sync placeholder & banner to current state ────────────────────────────
+  function updateUI() {
+    const banner      = document.getElementById("converse-banner");
+    const personaName = document.getElementById("persona-name");
+
+    if (activeMode === "converse" && activePerson) {
+      banner.classList.add("visible");
+      personaName.textContent = PERSONA_LABELS[activePerson];
+      questionEl.placeholder  = PERSONA_PLACEHOLDERS[activePerson] ||
+                                 "Ask a personal question…";
+    } else {
+      banner.classList.remove("visible");
+      questionEl.placeholder = activePerson
+        ? `Ask about the teachings of ${PERSONA_LABELS[activePerson]}…`
+        : "Ask about the teachings of Sri Ramakrishna or Swami Vivekananda…";
+    }
+  }
+
+  // ── Fill from suggestion button ───────────────────────────────────────────
+  function fillQuestion(btn) {
+    questionEl.value = btn.textContent.trim();
+    questionEl.focus();
+    sendMessage();
+  }
+
+  // ── Append a message bubble ───────────────────────────────────────────────
+  function appendMsg(role, content = "", typing = false) {
+    const msgEl = document.createElement("div");
+    msgEl.className = `msg ${role}`;
+
+    const avatar = document.createElement("div");
+    avatar.className = "avatar";
+    avatar.textContent = role === "user" ? "🙏" : "🪷";
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+
+    if (typing) {
+      const cursor = document.createElement("span");
+      cursor.className = "cursor";
+      bubble.appendChild(cursor);
+    } else {
+      bubble.innerHTML = formatText(content);
+    }
+
+    msgEl.appendChild(avatar);
+    msgEl.appendChild(bubble);
+    messagesEl.appendChild(msgEl);
+    scrollToBottom();
+
+    return { msgEl, bubble };
+  }
+
+  // ── Append sources panel below a bubble ───────────────────────────────────
+  function appendSources(bubble, sources) {
+    if (!sources || sources.length === 0) return;
+    const panel = document.createElement("div");
+    panel.className = "sources";
+    panel.innerHTML = `<div class="sources-label">📖 Sources</div>`;
+    const seen = new Set();
+    sources.forEach(s => {
+      if (!seen.has(s.url)) {
+        seen.add(s.url);
+        const a = document.createElement("a");
+        a.href   = s.url;
+        a.target = "_blank";
+        a.rel    = "noopener";
+        a.title  = s.title;
+        a.textContent = s.title || s.url;
+        panel.appendChild(a);
+      }
+    });
+    bubble.parentElement.appendChild(panel);
+  }
+
+  // ── Simple text → HTML formatter ──────────────────────────────────────────
+  function formatText(text) {
+    // Escape HTML first
+    let html = text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+    // Bold **text**
+    html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    // Italic *text* or _text_
+    html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
+    html = html.replace(/_(.+?)_/g, "<em>$1</em>");
+
+    // Paragraphs (double newline → <p>)
+    html = "<p>" + html.split(/\n{2,}/).join("</p><p>") + "</p>";
+    // Single newline → <br>
+    html = html.replace(/\n/g, "<br>");
+
+    return html;
+  }
+
+  // ── Scroll helper ─────────────────────────────────────────────────────────
+  function scrollToBottom() {
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  // ── Main send function ────────────────────────────────────────────────────
+  async function sendMessage() {
+    const question = questionEl.value.trim();
+    if (!question || isStreaming) return;
+
+    // Hide welcome card after first message
+    if (welcomeCard) welcomeCard.style.display = "none";
+
+    // Show user bubble
+    appendMsg("user", question);
+    questionEl.value = "";
+    questionEl.style.height = "auto";
+
+    // Add to history
+    history.push({ role: "user", content: question });
+
+    // Lock UI
+    isStreaming = true;
+    sendBtn.disabled = true;
+
+    // Show bot typing bubble
+    const { bubble } = appendMsg("bot", "", true);
+
+    let botText = "";
+    let sources = [];
+
+    try {
+      const resp = await fetch("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question,
+          history: history.slice(0, -1),
+          person: activePerson || null,
+          mode:   activeMode,
+        }),
+      });
+
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: resp.statusText }));
+        throw new Error(err.error || "Server error");
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        // Parse SSE events
+        const lines = buffer.split("\n\n");
+        buffer = lines.pop();   // keep incomplete chunk
+
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const payload = JSON.parse(line.slice(6));
+
+          if (payload.delta !== undefined) {
+            // Remove cursor while building text
+            const cursorEl = bubble.querySelector(".cursor");
+            if (cursorEl) cursorEl.remove();
+
+            botText += payload.delta;
+            bubble.innerHTML = formatText(botText);
+
+            // Re-add cursor
+            const newCursor = document.createElement("span");
+            newCursor.className = "cursor";
+            bubble.appendChild(newCursor);
+            scrollToBottom();
+          }
+
+          if (payload.done) {
+            sources = payload.sources || [];
+            // Remove final cursor
+            const cursorEl = bubble.querySelector(".cursor");
+            if (cursorEl) cursorEl.remove();
+            bubble.innerHTML = formatText(botText);
+          }
+        }
+      }
+
+    } catch (err) {
+      bubble.innerHTML = "";
+      const errDiv = document.createElement("div");
+      errDiv.className = "error-bubble";
+      errDiv.textContent = "⚠ Error: " + err.message;
+      bubble.appendChild(errDiv);
+    }
+
+    // Append sources
+    appendSources(bubble, sources);
+
+    // Update history with bot reply
+    if (botText) {
+      history.push({ role: "assistant", content: botText });
+    }
+
+    // Unlock UI
+    isStreaming = false;
+    sendBtn.disabled = false;
+    questionEl.focus();
+    scrollToBottom();
+  }
+</script>
+</body>
+</html>
