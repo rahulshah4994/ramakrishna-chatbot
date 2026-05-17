@@ -70,6 +70,11 @@ TAG_FACETS: dict[str, list[str]] = {
         "sat_chit_ananda", "turiya", "ahamkara", "buddhi", "manas", "chitta",
         "sushumna", "kundalini", "chakras", "ojas", "prana", "nadis",
         "gunas", "sattva", "rajas", "tamas", "lila", "vasanas", "samskaras",
+        # Discovered additions
+        "non_duality", "nirguna_brahman", "saguna_brahman", "bhava",
+        "bhavamukha", "neti_neti", "subtle_body", "three_gunas", "avidya",
+        "omnipresence", "i_consciousness", "ultimate_reality",
+        "cause_and_effect", "shakti", "monism",
     ],
     "Yoga paths and practices": [
         "raja_yoga", "karma_yoga", "bhakti_yoga", "jnana_yoga", "hatha_yoga",
@@ -78,6 +83,10 @@ TAG_FACETS: dict[str, list[str]] = {
         "scriptural_study", "satsang", "pilgrimage", "fasting", "vows",
         "ritual_worship", "image_worship", "mantra_repetition", "silence_mauna",
         "seva_service", "sadhana", "regulation_of_food", "night_vigil",
+        # Discovered additions
+        "kundalini_yoga", "austerity_tapasya", "solitude", "bhajan",
+        "chanting", "dancing", "puja_worship", "selfless_service",
+        "social_service", "service_to_guru", "asceticism",
     ],
     "Mind and meditation": [
         "mind_control", "concentration", "distraction", "mental_purification",
@@ -85,6 +94,8 @@ TAG_FACETS: dict[str, list[str]] = {
         "dispassion_vairagya", "equanimity", "thought_waves", "mental_chatter",
         "subconscious_impressions", "will_power", "intuition",
         "dream_state", "deep_sleep", "waking_state", "stilling_the_mind",
+        # Discovered additions
+        "mental_discipline", "sense_control", "self_mastery", "introspection",
     ],
     "Devotion and love of God": [
         "devotion_bhakti", "love_of_god", "longing_for_god", "prayer",
@@ -93,12 +104,19 @@ TAG_FACETS: dict[str, list[str]] = {
         "god_with_form", "god_without_form", "personal_god", "impersonal_god",
         "incarnation_avatar", "divine_play", "calling_upon_god",
         "love_as_mother", "love_as_child", "love_as_friend", "love_as_beloved",
+        # Discovered additions
+        "divine_love", "divine_will", "divine_intoxication", "divine_immanence",
+        "divine_presence", "divine_power", "divine_providence",
+        "madhura_bhava", "child_like_devotion", "self_surrender",
+        "trust_in_god",
     ],
     "Deities and spiritual figures": [
         "divine_mother", "kali", "durga", "shiva", "vishnu", "krishna",
         "rama", "hanuman", "ganesha", "saraswati", "lakshmi", "narayana",
         "christ", "buddha", "mohammed", "sufi_saints", "sankara",
         "chaitanya", "ramanuja", "narada", "prahlada", "hindu_pantheon",
+        # Discovered additions
+        "gopis", "radha", "gauranga", "sankaracharya", "sukadeva", "rishis",
     ],
     "Virtues and character": [
         "purity", "truthfulness", "non_violence", "brahmacharya", "celibacy",
@@ -106,6 +124,9 @@ TAG_FACETS: dict[str, list[str]] = {
         "compassion", "charity", "simplicity", "courage", "sincerity",
         "fearlessness", "self_reliance", "perseverance", "faith_in_self",
         "modesty", "integrity", "fortitude",
+        # Discovered additions
+        "selflessness", "inner_strength", "self_sacrifice", "obedience",
+        "simple_living", "inner_purity", "determination",
     ],
     "Vices and obstacles": [
         "lust_kama", "greed_lobha", "anger_krodha", "pride_ahankara",
@@ -114,12 +135,20 @@ TAG_FACETS: dict[str, list[str]] = {
         "attachment_to_relations", "worldliness", "materialism",
         "intellectual_pride", "spiritual_pride", "fault_finding",
         "gossip_slander", "backsliding", "restlessness_of_mind",
+        # Discovered additions
+        "spiritual_bondage", "spiritual_obstacles", "delusion",
+        "spiritual_ignorance", "sin", "skepticism", "fanaticism",
+        "kama_kanchana_woman_and_gold",
     ],
     "Emotions and inner states": [
         "fear", "doubt", "despair", "depression", "loneliness", "grief",
         "longing", "joy", "ecstasy", "peace", "bliss", "spiritual_dryness",
         "dark_night", "temptation", "struggle", "divine_madness",
         "intoxication_with_god", "weeping_for_god", "anxiety",
+        # Discovered additions
+        "humor", "playfulness", "inner_peace", "spiritual_ecstasy",
+        "spiritual_longing", "spiritual_yearning", "sorrow",
+        "spiritual_joy", "spiritual_absorption",
     ],
     "Life and worldly context": [
         "householder_life", "monastic_life", "family_responsibilities",
@@ -128,6 +157,12 @@ TAG_FACETS: dict[str, list[str]] = {
         "modern_life", "rural_life", "urban_life", "india",
         "foreign_lands", "west_vs_east", "politics_and_society",
         "daily_routine",
+        # Discovered additions
+        "village_life", "hospitality", "social_reform", "social_upliftment",
+        "social_customs", "caste_system_critique", "national_identity",
+        "western_audience", "missionary_work", "fundraising",
+        "practical_spirituality", "early_life_childhood", "youth",
+        "physical_health", "physical_suffering",
     ],
     "Relationships": [
         "marriage", "parenting", "children", "parents", "siblings",
@@ -135,11 +170,16 @@ TAG_FACETS: dict[str, list[str]] = {
         "brotherhood", "women_in_spiritual_life", "men_in_spiritual_life",
         "treatment_of_women", "treatment_of_poor", "treatment_of_oppressed",
         "caste_and_class",
+        # Discovered additions
+        "householder_devotee", "women_devotees", "devotee_gathering",
+        "first_meeting_with_master",
     ],
     "Death and impermanence": [
         "death", "dying_well", "fear_of_death", "after_death",
         "reincarnation", "liberation_at_death", "impermanence",
         "body_consciousness", "illness", "old_age", "mourning",
+        # Discovered additions
+        "ramakrishna_illness", "past_lives_rebirth",
     ],
     "Teaching forms": [
         "parable", "simile_metaphor", "story_anecdote", "dialogue",
@@ -148,6 +188,10 @@ TAG_FACETS: dict[str, list[str]] = {
         "lecture_sermon", "hymn_song_poem", "letter",
         "conversation", "biographical_episode", "vision_recounted",
         "miracle_recounted",
+        # Discovered additions
+        "analogy", "storytelling", "philosophical_discussion",
+        "lecture_address", "blessing", "inspiration", "personal_correspondence",
+        "spiritual_guidance", "spiritual_instruction", "teaching_by_example",
     ],
     "Spiritual experience": [
         "samadhi_experience", "vision_of_god", "audition_inner_sound",
@@ -156,6 +200,10 @@ TAG_FACETS: dict[str, list[str]] = {
         "transcendence", "ineffable_experience", "ananda_experience",
         "awakening_moment", "illumination", "light_experiences",
         "spontaneous_realization",
+        # Discovered additions
+        "mystical_experience", "higher_consciousness", "spiritual_awakening",
+        "spiritual_states", "spiritual_visions", "absorption_in_god",
+        "bhava_samadhi_state", "direct_experience",
     ],
     "Scripture and texts": [
         "vedas", "upanishads", "bhagavad_gita", "brahma_sutras",
@@ -163,6 +211,9 @@ TAG_FACETS: dict[str, list[str]] = {
         "devi_mahatmya", "narada_bhakti_sutras", "vivekachudamani",
         "new_testament_bible", "quran", "buddhist_texts",
         "futility_of_mere_reading",
+        # Discovered additions
+        "bhagavata_purana", "shastras_scriptures", "scriptural_authority",
+        "scriptural_interpretation",
     ],
     "Ramakrishna-Vivekananda lineage": [
         "sri_ramakrishna", "swami_vivekananda", "sri_sarada_devi",
@@ -171,12 +222,33 @@ TAG_FACETS: dict[str, list[str]] = {
         "latu", "hriday", "girish_ghosh", "nag_mahashay", "brahmo_samaj",
         "western_disciples", "sister_nivedita", "miss_macleod",
         "tantric_sadhana_of_master",
+        # Discovered additions — RK's family & early life
+        "gadadhar_rk_childhood", "kshudiram_father", "chandramani_mother",
+        "ramkumar_brother", "rani_rasmani",
+        # Discovered additions — Disciples (monastic & lay)
+        "swami_brahmananda", "swami_saradananda", "swami_yogananda",
+        "swami_ramakrishnananda", "swami_akhandananda", "hazra",
+        "rakhal_baburam_latu_hriday_swamis", "bhavanath", "nityagopal",
+        "niranjan", "adhar", "harish", "ramlal", "balaram_bose",
+        # Discovered additions — Householder devotees & visitors
+        "pundit_shashadhar", "vijay_goswami", "mahimacharan",
+        "dr_mahendralal_sarkar", "vidyasagar", "captain_viswanath",
+        # Discovered additions — Western disciples & supporters
+        "sister_christine", "josephine_macleod", "mary_hale", "mrs_ole_bull",
+        # Discovered additions — Chronicler
+        "m_mahendranath_gupta_recorder",
     ],
     "Places and institutions": [
         "dakshineswar", "jayrambati", "kamarpukur", "belur_math",
         "kali_temple", "varanasi", "vrindavan", "himalayas", "ganges",
         "calcutta", "chicago", "parliament_of_religions",
         "ramakrishna_mission", "ashram_monastery",
+        # Discovered additions — India
+        "panchavati", "shyampukur", "cossipore", "madras",
+        "kashmir", "almora", "darjeeling", "bengali_region",
+        # Discovered additions — West (Vivekananda's travels)
+        "new_york", "london", "boston", "san_francisco",
+        "america", "europe", "england", "ridgely_manor",
     ],
     "Realization and liberation": [
         "self_realization", "god_realization", "liberation_moksha",
@@ -184,6 +256,19 @@ TAG_FACETS: dict[str, list[str]] = {
         "nirvikalpa_samadhi", "savikalpa_samadhi", "bhava_samadhi",
         "sahaja_natural_state", "knowledge_of_brahman",
         "direct_perception_of_god",
+        # Discovered additions
+        "spiritual_freedom", "spiritual_transformation", "spiritual_growth",
+        "self_knowledge", "seeing_god_in_all", "unity_of_existence",
+    ],
+    "Religious traditions and comparison": [
+        # New facet — comparative religion themes
+        "hinduism", "christianity", "buddhism", "islam", "judaism",
+        "vaishnavism", "shaivism", "shaktism", "sufism",
+        "brahmo_samaj_movement", "advaita_school", "dvaita_school",
+        "vishishtadvaita_school", "universal_religion",
+        "interfaith_dialogue", "religious_pluralism", "religious_harmony",
+        "religious_tolerance", "religious_dogma", "sectarianism",
+        "comparative_religion", "unity_of_religions",
     ],
 }
 
