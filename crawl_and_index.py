@@ -57,34 +57,138 @@ CRAWL_CACHE_FILE   = "crawl_cache.json"   # tracks visited URLs for resume
 # ─── Tagging ──────────────────────────────────────────────────────────────────
 
 GEMINI_MODEL   = "gemini-2.5-flash"
-TAG_BATCH_SIZE = 20   # chunks per Gemini call
+TAG_BATCH_SIZE = 15   # chunks per Gemini call
 
-# Fixed vocabulary — Gemini must pick only from these tags.
-# Keeping it canonical prevents synonym drift and makes BM25 matching reliable.
-CANONICAL_TAGS = [
-    # Yoga paths
-    "raja_yoga", "karma_yoga", "bhakti_yoga", "jnana_yoga",
-    # Mind & meditation
-    "mind_control", "meditation", "concentration", "pranayama", "samadhi",
-    # Core Vedantic concepts
-    "brahman", "atman", "maya", "karma", "dharma", "vedanta",
-    # Devotion & God
-    "devotion", "prayer", "divine_mother", "god_realization",
-    "grace", "surrender", "incarnation",
-    # Character & inner life
-    "renunciation", "detachment", "ego", "desire", "attachment",
-    "purity", "discrimination", "self_control",
-    # Struggles & emotions
-    "suffering", "fear", "anger", "grief", "doubt", "temptation",
-    # Practice & daily life
-    "spiritual_practice", "daily_life", "service", "work", "discipline",
-    # Relationships & society
-    "householder", "celibacy", "compassion", "relationships",
-    # Teaching & transmission
-    "teacher_disciple", "parable", "scripture",
-    # Liberation
-    "self_realization", "liberation", "spiritual_experience",
-]
+# Faceted canonical vocabulary. Gemini picks 1-3 tags from EACH relevant facet
+# (skipping facets that don't apply). The facet structure produces richer,
+# more balanced tag sets than a flat list and helps the model reason by category.
+# All tags are lowercase snake_case so BM25 tokenization gives exact matches.
+TAG_FACETS: dict[str, list[str]] = {
+    "Vedantic concepts": [
+        "brahman", "atman", "maya", "karma", "dharma", "samsara", "moksha",
+        "jiva", "prakriti", "purusha", "ishvara", "advaita", "dvaita",
+        "sat_chit_ananda", "turiya", "ahamkara", "buddhi", "manas", "chitta",
+        "sushumna", "kundalini", "chakras", "ojas", "prana", "nadis",
+        "gunas", "sattva", "rajas", "tamas", "lila", "vasanas", "samskaras",
+    ],
+    "Yoga paths and practices": [
+        "raja_yoga", "karma_yoga", "bhakti_yoga", "jnana_yoga", "hatha_yoga",
+        "tantra", "meditation", "japa", "kirtan", "dhyana", "dharana",
+        "pratyahara", "pranayama", "asana", "samadhi", "self_inquiry",
+        "scriptural_study", "satsang", "pilgrimage", "fasting", "vows",
+        "ritual_worship", "image_worship", "mantra_repetition", "silence_mauna",
+        "seva_service", "sadhana", "regulation_of_food", "night_vigil",
+    ],
+    "Mind and meditation": [
+        "mind_control", "concentration", "distraction", "mental_purification",
+        "self_observation", "witness_consciousness", "discrimination_viveka",
+        "dispassion_vairagya", "equanimity", "thought_waves", "mental_chatter",
+        "subconscious_impressions", "will_power", "intuition",
+        "dream_state", "deep_sleep", "waking_state", "stilling_the_mind",
+    ],
+    "Devotion and love of God": [
+        "devotion_bhakti", "love_of_god", "longing_for_god", "prayer",
+        "surrender", "faith", "divine_grace", "viraha_separation",
+        "prema_pure_love", "ecstatic_devotion", "chosen_ideal_ishta",
+        "god_with_form", "god_without_form", "personal_god", "impersonal_god",
+        "incarnation_avatar", "divine_play", "calling_upon_god",
+        "love_as_mother", "love_as_child", "love_as_friend", "love_as_beloved",
+    ],
+    "Deities and spiritual figures": [
+        "divine_mother", "kali", "durga", "shiva", "vishnu", "krishna",
+        "rama", "hanuman", "ganesha", "saraswati", "lakshmi", "narayana",
+        "christ", "buddha", "mohammed", "sufi_saints", "sankara",
+        "chaitanya", "ramanuja", "narada", "prahlada", "hindu_pantheon",
+    ],
+    "Virtues and character": [
+        "purity", "truthfulness", "non_violence", "brahmacharya", "celibacy",
+        "contentment", "humility", "patience", "forgiveness", "gratitude",
+        "compassion", "charity", "simplicity", "courage", "sincerity",
+        "fearlessness", "self_reliance", "perseverance", "faith_in_self",
+        "modesty", "integrity", "fortitude",
+    ],
+    "Vices and obstacles": [
+        "lust_kama", "greed_lobha", "anger_krodha", "pride_ahankara",
+        "jealousy", "vanity", "hypocrisy", "laziness", "selfishness",
+        "attachment_to_world", "attachment_to_body", "attachment_to_money",
+        "attachment_to_relations", "worldliness", "materialism",
+        "intellectual_pride", "spiritual_pride", "fault_finding",
+        "gossip_slander", "backsliding", "restlessness_of_mind",
+    ],
+    "Emotions and inner states": [
+        "fear", "doubt", "despair", "depression", "loneliness", "grief",
+        "longing", "joy", "ecstasy", "peace", "bliss", "spiritual_dryness",
+        "dark_night", "temptation", "struggle", "divine_madness",
+        "intoxication_with_god", "weeping_for_god", "anxiety",
+    ],
+    "Life and worldly context": [
+        "householder_life", "monastic_life", "family_responsibilities",
+        "profession_work", "money_wealth", "poverty", "success", "failure",
+        "education", "food_and_eating", "sleep", "recreation", "travel",
+        "modern_life", "rural_life", "urban_life", "india",
+        "foreign_lands", "west_vs_east", "politics_and_society",
+        "daily_routine",
+    ],
+    "Relationships": [
+        "marriage", "parenting", "children", "parents", "siblings",
+        "friendship", "enemies", "society", "community", "guru_disciple",
+        "brotherhood", "women_in_spiritual_life", "men_in_spiritual_life",
+        "treatment_of_women", "treatment_of_poor", "treatment_of_oppressed",
+        "caste_and_class",
+    ],
+    "Death and impermanence": [
+        "death", "dying_well", "fear_of_death", "after_death",
+        "reincarnation", "liberation_at_death", "impermanence",
+        "body_consciousness", "illness", "old_age", "mourning",
+    ],
+    "Teaching forms": [
+        "parable", "simile_metaphor", "story_anecdote", "dialogue",
+        "dialogue_with_disciple", "question_answer", "exhortation",
+        "warning", "encouragement", "correction", "instruction",
+        "lecture_sermon", "hymn_song_poem", "letter",
+        "conversation", "biographical_episode", "vision_recounted",
+        "miracle_recounted",
+    ],
+    "Spiritual experience": [
+        "samadhi_experience", "vision_of_god", "audition_inner_sound",
+        "divine_touch", "kundalini_awakening", "cosmic_consciousness",
+        "god_consciousness", "ego_dissolution", "oneness_advaita_experience",
+        "transcendence", "ineffable_experience", "ananda_experience",
+        "awakening_moment", "illumination", "light_experiences",
+        "spontaneous_realization",
+    ],
+    "Scripture and texts": [
+        "vedas", "upanishads", "bhagavad_gita", "brahma_sutras",
+        "yoga_sutras", "puranas", "ramayana", "mahabharata",
+        "devi_mahatmya", "narada_bhakti_sutras", "vivekachudamani",
+        "new_testament_bible", "quran", "buddhist_texts",
+        "futility_of_mere_reading",
+    ],
+    "Ramakrishna-Vivekananda lineage": [
+        "sri_ramakrishna", "swami_vivekananda", "sri_sarada_devi",
+        "holy_mother", "totapuri", "bhairavi_brahmani", "mathur_babu",
+        "keshab_sen", "narendra_naren", "rakhal_brahmananda", "baburam",
+        "latu", "hriday", "girish_ghosh", "nag_mahashay", "brahmo_samaj",
+        "western_disciples", "sister_nivedita", "miss_macleod",
+        "tantric_sadhana_of_master",
+    ],
+    "Places and institutions": [
+        "dakshineswar", "jayrambati", "kamarpukur", "belur_math",
+        "kali_temple", "varanasi", "vrindavan", "himalayas", "ganges",
+        "calcutta", "chicago", "parliament_of_religions",
+        "ramakrishna_mission", "ashram_monastery",
+    ],
+    "Realization and liberation": [
+        "self_realization", "god_realization", "liberation_moksha",
+        "jivanmukta_free_while_alive", "videha_mukti",
+        "nirvikalpa_samadhi", "savikalpa_samadhi", "bhava_samadhi",
+        "sahaja_natural_state", "knowledge_of_brahman",
+        "direct_perception_of_god",
+    ],
+}
+
+# Flat list derived from facets — used by the search backend for tag-BM25 matching
+CANONICAL_TAGS: list[str] = [tag for tags in TAG_FACETS.values() for tag in tags]
 
 SKIP_EXTENSIONS = {
     ".pdf", ".xlsx", ".xls", ".doc", ".docx",
@@ -180,30 +284,42 @@ def chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
 def tag_chunks_batch(chunks: list[str], gemini_model) -> list[list[str]]:
     """
     Send a batch of chunks to Gemini and return a list of tag lists.
-    Each tag list contains 3-6 tags chosen from CANONICAL_TAGS.
+    Each chunk gets 5-12 tags chosen from CANONICAL_TAGS across multiple facets.
     Falls back to [] for any chunk that can't be parsed.
     """
-    tag_list_str = ", ".join(CANONICAL_TAGS)
+    facets_str = "\n".join(
+        f"  {facet}: {', '.join(tags)}"
+        for facet, tags in TAG_FACETS.items()
+    )
     passages = "\n\n".join(
-        f"[{i+1}] {c[:300]}" for i, c in enumerate(chunks)
+        f"[{i+1}] {c[:400]}" for i, c in enumerate(chunks)
     )
     prompt = f"""\
-You are tagging passages from the spiritual teachings of Sri Ramakrishna, Swami Vivekananda, and Sri Sarada Devi.
+You are tagging passages from the spiritual teachings of Sri Ramakrishna, \
+Swami Vivekananda, and Sri Sarada Devi using a fixed faceted taxonomy.
 
-Choose 3-6 tags for each passage from ONLY this list:
-{tag_list_str}
+TAXONOMY (organized by facet):
+{facets_str}
 
-Output exactly one line per passage in this format (number: tag1, tag2, tag3):
-1: tag1, tag2, tag3
-2: tag1, tag2
+INSTRUCTIONS:
+- For each passage, pick 1-3 tags from EACH facet that is RELEVANT.
+- Skip facets that don't apply — do not force tags.
+- Total tags per passage: 5-12.
+- Use ONLY tags shown above. Do not invent new tags or alter spelling.
+- Match tags by their exact lowercase snake_case form.
 
-Passages:
+OUTPUT FORMAT (one line per passage, comma-separated tags):
+1: tag1, tag2, tag3, tag4, tag5
+2: tag1, tag2, tag3
+...
+
+PASSAGES:
 {passages}"""
 
     try:
         response = gemini_model.generate_content(
             prompt,
-            generation_config={"max_output_tokens": 512},
+            generation_config={"max_output_tokens": 2048},
         )
         raw = response.text.strip()
         results: list[list[str]] = [[] for _ in chunks]
@@ -218,7 +334,7 @@ Passages:
             except ValueError:
                 continue
             if 0 <= idx < len(chunks):
-                tags = [t.strip() for t in tags_part.split(",")]
+                tags = [t.strip().lower() for t in tags_part.split(",")]
                 results[idx] = [t for t in tags if t in valid]
         return results
     except Exception as e:
