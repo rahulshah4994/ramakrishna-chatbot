@@ -14,6 +14,7 @@ continuously so you can resume if interrupted.
 """
 
 import os
+import re
 import json
 import time
 import pickle
@@ -56,8 +57,8 @@ CRAWL_CACHE_FILE   = "crawl_cache.json"   # tracks visited URLs for resume
 
 # ─── Tagging ──────────────────────────────────────────────────────────────────
 
-GEMINI_MODEL   = "gemini-2.5-flash"
-TAG_BATCH_SIZE = 15   # chunks per Gemini call
+GEMINI_MODEL   = "gemini-2.5-flash-lite"
+TAG_BATCH_SIZE = 10   # chunks per Gemini call
 
 # Faceted canonical vocabulary. Gemini picks 1-3 tags from EACH relevant facet
 # (skipping facets that don't apply). The facet structure produces richer,
@@ -402,25 +403,37 @@ PASSAGES:
 {passages}"""
 
     try:
-        response = gemini_model.generate_content(
-            prompt,
-            generation_config={"max_output_tokens": 2048},
-        )
+        # No max_output_tokens — gemini-2.5-flash is a thinking model and a
+        # cap eats into its reasoning budget, truncating actual output.
+        response = gemini_model.generate_content(prompt)
         raw = response.text.strip()
         results: list[list[str]] = [[] for _ in chunks]
         valid = set(CANONICAL_TAGS)
+        MAX_TAGS = 20  # cap to defend against generation loops (model spamming one token)
+        # Accept either "1:" or "[1]" prefix (different Gemini variants use different formats)
+        prefix_re = re.compile(r'^\s*(?:\[(\d+)\]|(\d+):)\s*(.*)$')
         for line in raw.splitlines():
-            line = line.strip()
-            if not line or ":" not in line:
+            m = prefix_re.match(line)
+            if not m:
                 continue
-            num_part, _, tags_part = line.partition(":")
+            num_str = m.group(1) or m.group(2)
+            tags_part = m.group(3)
             try:
-                idx = int(num_part.strip()) - 1
+                idx = int(num_str) - 1
             except ValueError:
                 continue
             if 0 <= idx < len(chunks):
-                tags = [t.strip().lower() for t in tags_part.split(",")]
-                results[idx] = [t for t in tags if t in valid]
+                # Dedupe (preserve order), filter by canonical vocab, cap length
+                seen: set[str] = set()
+                cleaned: list[str] = []
+                for t in tags_part.split(","):
+                    t = t.strip().lower()
+                    if t in valid and t not in seen:
+                        seen.add(t)
+                        cleaned.append(t)
+                        if len(cleaned) >= MAX_TAGS:
+                            break
+                results[idx] = cleaned
         return results
     except Exception as e:
         print(f"  [tagging] batch failed: {e}")
