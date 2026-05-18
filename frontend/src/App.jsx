@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { supabase } from "./supabaseClient";
 import Auth from "./pages/Auth";
-import Chat from "./pages/Chat";
+import Search from "./pages/Search";
 
 export default function App() {
   const [session, setSession] = useState(undefined); // undefined = loading
@@ -38,7 +38,7 @@ export default function App() {
       />
       <Route
         path="/*"
-        element={session ? <Chat session={session} /> : <Navigate to="/auth" replace />}
+        element={session ? <Search session={session} /> : <Navigate to="/auth" replace />}
       />
     </Routes>
   );

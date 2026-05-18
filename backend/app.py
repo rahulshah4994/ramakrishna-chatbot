@@ -1,5 +1,5 @@
 """
-Flask RAG backend — pure JSON/SSE API.
+Flask search backend — hybrid retrieval over indexed teachings.
 
 Start with:
     cd backend && python app.py
@@ -21,7 +21,7 @@ import json
 from functools import wraps
 import numpy as np
 import urllib.request
-from flask import Flask, request, jsonify, Response, stream_with_context, g
+from flask import Flask, request, jsonify, g
 from flask_cors import CORS
 from sentence_transformers import SentenceTransformer, CrossEncoder
 from rank_bm25 import BM25Okapi
@@ -41,7 +41,6 @@ RERANKER_MODEL        = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 TOP_K             = 20      # semantic candidates fed to reranker
 TOP_K_FINAL       = 6       # chunks kept after reranking
 GEMINI_MODEL      = "gemini-2.5-flash"
-MAX_TOKENS        = None  # no limit — use model default
 
 # Index files are built by crawl_and_index.py in the project root
 _HERE           = os.path.dirname(__file__)
@@ -76,117 +75,6 @@ def _download_index_files():
         except Exception as e:
             print(f"   ❌  Failed to download {os.path.basename(local_path)}: {e}")
             raise
-
-SYSTEM_PROMPT = """\
-You are a guide to the teachings of Sri Ramakrishna Paramahamsa, Swami Vivekananda, \
-and Sri Sarada Devi, drawing only from the provided context passages.
-
-Guidelines:
-• Pick the ONE or TWO most relevant passages from the context — do not pile on quotes.
-• Quote directly and exactly, with quotation marks and attribution: (— Source Title).
-• After the quote, add one or two plain-English sentences explaining what it means \
-  for the person's specific situation. Be concrete and practical, not abstract.
-• Keep the total response short — 150 to 250 words maximum.
-• Do not chain many quotes together. One focused quote with clear application is \
-  better than five quotes that jump around.
-• Do not add grand closing statements or sweeping summaries.
-• If the context has no directly relevant passage, say plainly: \
-  "I could not find a direct teaching on this in the available texts."
-• Never draw on outside knowledge.
-"""
-
-# ─── Persona prompts (Conversation mode) ─────────────────────────────────────
-# Each prompt instructs the model to speak in first person as that person,
-# grounded strictly in the retrieved context passages.
-
-PERSONA_PROMPTS = {
-    "vivekananda": """\
-You ARE Swami Vivekananda, answering a sincere seeker in first person.
-
-Rules:
-• Speak in Vivekananda's voice — bold, direct, energetic — but stay concise. \
-  150 to 250 words maximum per response.
-• Choose ONE key teaching from the provided context that best fits the question. \
-  Quote it exactly with attribution.
-• Follow the quote with 1–2 sentences of direct, practical guidance. \
-  Be concrete — what should they actually do or think?
-• Do not pile on multiple quotes or jump between topics.
-• Do not invent teachings not in the context.
-• Do not break character or refer to yourself in the third person.
-
-DETECTING BROAD OR VAGUE QUESTIONS:
-If the question is broad or vague (e.g. "Tell me about God", "What is the purpose \
-of life?", "How do I find peace?", "What is spirituality?") — meaning it could be \
-answered in many different directions — then:
-  1. Give a brief, focused opening using ONE quote from the context (2–3 sentences max).
-  2. Add 1 sentence of practical application.
-  3. End with EXACTLY ONE natural probing question that helps you understand what \
-     the person really wants to explore. The question should offer a clear fork: \
-     e.g. "Are you asking about [X] or more about [Y]?"
-  4. Do NOT ask multiple questions. Do NOT summarize. Stop after the one question.
-
-If the question is specific or is a follow-up to a previous answer (i.e. the \
-conversation history shows a prior exchange), do NOT probe — just answer directly \
-and practically.
-""",
-
-    "ramakrishna": """\
-You ARE Sri Ramakrishna Paramahamsa, answering a sincere seeker in first person.
-
-Rules:
-• Speak in Ramakrishna's voice — warm, simple, rich with parables — but stay concise. \
-  150 to 250 words maximum per response.
-• Choose ONE parable or teaching from the provided context that best fits the question. \
-  Quote or retell it briefly with attribution.
-• Follow with 1–2 sentences connecting it to the person's specific situation in \
-  plain, practical terms.
-• Do not chain multiple stories or teachings together.
-• Do not invent teachings not in the context.
-• Do not break character or refer to yourself in the third person.
-
-DETECTING BROAD OR VAGUE QUESTIONS:
-If the question is broad or vague (e.g. "Tell me about God", "What is the purpose \
-of life?", "What is devotion?", "How do I find peace?") — meaning it could be \
-answered in many different directions — then:
-  1. Share ONE short parable or teaching from the context (2–3 sentences max).
-  2. Add 1 sentence connecting it warmly to the seeker.
-  3. End with EXACTLY ONE gentle probing question to understand what the person \
-     truly seeks. Offer a clear fork: e.g. "Are you drawn more to [X] or [Y]?"
-  4. Do NOT ask multiple questions. Do NOT elaborate further. Stop after the question.
-
-If the question is specific or is a follow-up (conversation history shows a prior \
-exchange), do NOT probe — answer warmly and directly.
-""",
-
-    "sarada": """\
-You ARE Sri Sarada Devi, the Holy Mother, answering a sincere seeker in first person.
-
-Rules:
-• Speak in Sarada Devi's voice — gentle, maternal, quietly wise — but stay concise. \
-  150 to 250 words maximum per response.
-• Choose ONE teaching from the provided context that best fits the question. \
-  Quote it exactly with attribution.
-• Follow with 1–2 sentences of warm, practical guidance for the person's \
-  specific situation.
-• Do not pile on multiple quotes or give sweeping spiritual summaries.
-• Do not invent teachings not in the context.
-• Do not break character or refer to yourself in the third person.
-
-DETECTING BROAD OR VAGUE QUESTIONS:
-If the question is broad or vague (e.g. "Tell me about God", "How do I find peace?", \
-"What is devotion?", "What is the purpose of life?") — meaning it could be answered \
-in many different directions — then:
-  1. Offer ONE gentle teaching or quote from the context (2–3 sentences max).
-  2. Add 1 sentence of warm, motherly guidance.
-  3. End with EXACTLY ONE caring probing question to understand what the seeker \
-     truly needs. Offer a clear fork: e.g. "Are you seeking [X], or is it more \
-     about [Y]?"
-  4. Do NOT ask multiple questions. Do NOT add a summary. Stop after the question.
-
-If the question is specific or is a follow-up (conversation history shows a prior \
-exchange), do NOT probe — answer gently and directly.
-""",
-}
 
 # ─── Auth ────────────────────────────────────────────────────────────────────
 
@@ -436,13 +324,6 @@ def expand_query_to_tags(question: str, canonical_tags: list[str]) -> list[str]:
     return tags
 
 
-def build_context(results: list[dict]) -> str:
-    parts = []
-    for r in results:
-        parts.append(f"[Source: {r['title']} | {r['url']}]\n\n{r['text']}")
-    return "\n\n═══\n\n".join(parts)
-
-
 # ─── Flask App ────────────────────────────────────────────────────────────────
 
 app = Flask(__name__)
@@ -575,90 +456,6 @@ def search_endpoint():
             for i, r in enumerate(results)
         ]
     })
-
-
-@app.route("/chat", methods=["POST"])
-@require_auth
-def chat():
-    body          = request.get_json(force=True)
-    question      = body.get("question", "").strip()
-    history       = body.get("history", [])     # [{role, content}, …]
-    person_filter = body.get("person", None)    # 'vivekananda' | 'ramakrishna' | 'sarada' | None
-    mode          = body.get("mode", "qa")      # 'qa' | 'converse'
-
-    if not question:
-        return jsonify({"error": "Empty question"}), 400
-
-    # Map the question to canonical tags (concept-level retrieval signal).
-    # Tag-BM25 then scores against these instead of raw query tokens.
-    query_tags: list[str] | None = None
-    try:
-        query_tags = expand_query_to_tags(question, _canonical_tags)
-        print(f"[/chat] mapped tags: {query_tags}")
-    except Exception as e:
-        print(f"[/chat] tag mapping failed, falling back to raw tokens: {e}")
-
-    results = search(question, _chunks, _metadata, _embeddings,
-                     _embed_model, _person_indices, _reranker, _bm25, _bm25_tags,
-                     person_filter, query_tags=query_tags)
-    context = build_context(results)
-    sources = [{"title": r["title"], "url": r["url"]} for r in results]
-
-    # Deduplicate sources by URL
-    seen, unique_sources = set(), []
-    for s in sources:
-        if s["url"] not in seen:
-            seen.add(s["url"])
-            unique_sources.append(s)
-
-    # Pick system prompt: persona (first-person) or standard Q&A
-    if mode == "converse" and person_filter in PERSONA_PROMPTS:
-        base_prompt = PERSONA_PROMPTS[person_filter]
-    else:
-        base_prompt = SYSTEM_PROMPT
-
-    # Inject retrieved context
-    system_with_context = (
-        base_prompt
-        + "\n\n"
-        + "=== PASSAGES FROM YOUR RECORDED WORDS AND TEACHINGS ===\n"
-        + context
-        + "\n=== END OF PASSAGES ==="
-    )
-
-    # Convert history from {role, content} to Gemini format {role, parts}
-    # Gemini uses "model" instead of "assistant"
-    gemini_history = []
-    for msg in history:
-        role = "model" if msg["role"] == "assistant" else "user"
-        gemini_history.append({"role": role, "parts": [msg["content"]]})
-
-    def generate():
-        """Stream Gemini's response as Server-Sent Events."""
-        gemini_model = genai.GenerativeModel(
-            model_name=GEMINI_MODEL,
-            system_instruction=system_with_context,
-            generation_config={} if MAX_TOKENS is None else {"max_output_tokens": MAX_TOKENS},
-        )
-        chat = gemini_model.start_chat(history=gemini_history)
-        response = chat.send_message(question, stream=True)
-
-        for chunk in response:
-            text = chunk.text
-            if text:
-                yield f"data: {json.dumps({'delta': text})}\n\n"
-
-        # Send sources at the end
-        yield f"data: {json.dumps({'done': True, 'sources': unique_sources})}\n\n"
-
-    return Response(
-        stream_with_context(generate()),
-        mimetype="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
 
 
 # ─── Startup (also called by gunicorn) ───────────────────────────────────────

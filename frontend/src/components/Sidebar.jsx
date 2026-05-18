@@ -11,7 +11,7 @@ function relativeDate(iso) {
   return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-export default function Sidebar({ sessions, currentSessionId, onSelect, onNew, onDelete, onSignOut, open, onToggle, user }) {
+export default function Sidebar({ items, onSelect, onNew, onDelete, onSignOut, open, onToggle, user }) {
   const [confirmDelete, setConfirmDelete] = useState(null);
 
   return (
@@ -37,7 +37,7 @@ export default function Sidebar({ sessions, currentSessionId, onSelect, onNew, o
           <div className="flex items-center gap-2.5">
             <span className="text-xl">🪷</span>
             <span className="text-sm font-semibold text-saffron-400 tracking-wide whitespace-nowrap">
-              Chatbot
+              Search
             </span>
           </div>
           <button
@@ -51,7 +51,7 @@ export default function Sidebar({ sessions, currentSessionId, onSelect, onNew, o
           </button>
         </div>
 
-        {/* New chat button */}
+        {/* New search button */}
         <div className="px-3 pt-3 pb-1 flex-shrink-0">
           <button
             onClick={onNew}
@@ -60,28 +60,25 @@ export default function Sidebar({ sessions, currentSessionId, onSelect, onNew, o
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
               <path d="M12 5v14M5 12h14"/>
             </svg>
-            New conversation
+            New search
           </button>
         </div>
 
-        {/* Sessions list */}
+        {/* History list */}
         <div className="flex-1 overflow-y-auto py-2 px-2 scrollbar-thin">
-          {sessions.length === 0 && (
+          {items.length === 0 && (
             <p className="text-white/35 text-xs text-center py-8 px-4 leading-relaxed">
-              No conversations yet.<br />Start one above.
+              No searches yet.<br />Start one above.
             </p>
           )}
 
-          {sessions.map(s => (
+          {items.map(s => (
             <div
               key={s.id}
               onClick={() => onSelect(s)}
-              className={`
-                group flex items-center gap-2 px-2.5 py-2 rounded-xl cursor-pointer mb-0.5 transition-all
-                ${s.id === currentSessionId ? "bg-white/15" : "hover:bg-white/8"}
-              `}
+              className="group flex items-center gap-2 px-2.5 py-2 rounded-xl cursor-pointer mb-0.5 transition-all hover:bg-white/8"
             >
-              <span className="text-base flex-shrink-0">{PERSON_ICONS[s.person] || "💬"}</span>
+              <span className="text-base flex-shrink-0">{PERSON_ICONS[s.person] || "🔎"}</span>
               <div className="flex-1 min-w-0">
                 <div className="text-[13px] text-white/85 truncate font-medium leading-tight">
                   {s.title}

@@ -5,11 +5,6 @@ const FILTERS = [
   { key: "sarada",       icon: "🌸", label: "Ma Sarada" },
 ];
 
-const MODES = [
-  { key: "qa",       label: "Search" },
-  { key: "converse", label: "Converse" },
-];
-
 function SidebarToggle({ sidebarOpen, onToggle }) {
   if (sidebarOpen) return null;
   return (
@@ -27,28 +22,8 @@ function SidebarToggle({ sidebarOpen, onToggle }) {
 
 export default function FilterBar({
   activePerson, onPersonChange,
-  activeMode, onModeChange,
-  locked, sidebarOpen, onToggle,
+  sidebarOpen, onToggle,
 }) {
-  if (locked) {
-    const personFilter = FILTERS.find(f => f.key === activePerson);
-    return (
-      <div className="bg-white border-b border-stone-200 flex-shrink-0">
-        <div className="flex items-center gap-2 px-4 py-2.5">
-          <SidebarToggle sidebarOpen={sidebarOpen} onToggle={onToggle} />
-          {personFilter && (
-            <span className="flex items-center gap-1.5 text-xs text-stone-600 font-medium">
-              <span>{personFilter.icon}</span>
-              {personFilter.label}
-            </span>
-          )}
-          <span className="text-stone-300 text-xs mx-1">·</span>
-          <span className="text-[11px] text-stone-400 italic">Start a new chat to change</span>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="bg-white border-b border-stone-200 flex-shrink-0">
       <div className="flex items-center gap-1.5 px-4 py-2.5 flex-wrap">

@@ -71,7 +71,7 @@ function SkeletonCard() {
   );
 }
 
-export default function SearchView({ activePerson, session }) {
+export default function SearchView({ activePerson, session, initialQuery, onSearch }) {
   const [query,    setQuery]    = useState("");
   const [results,  setResults]  = useState([]);
   const [loading,  setLoading]  = useState(false);
@@ -80,12 +80,14 @@ export default function SearchView({ activePerson, session }) {
   const inputRef = useRef(null);
   const lastQueryRef = useRef("");
 
-  async function runSearch(q, person) {
-    if (!q.trim() || loading) return;
+  async function runSearch(q, person, { record = true } = {}) {
+    if (loading) return;
+    const trimmed = q.trim();
+    if (!trimmed) return;
     setLoading(true);
     setSelected(null);
     setSearched(true);
-    lastQueryRef.current = q;
+    lastQueryRef.current = trimmed;
 
     try {
       const resp = await fetch(`${API_BASE}/search`, {
@@ -94,11 +96,12 @@ export default function SearchView({ activePerson, session }) {
           "Content-Type":  "application/json",
           "Authorization": `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ query: q.trim(), person: person || null }),
+        body: JSON.stringify({ query: trimmed, person: person || null }),
       });
       if (!resp.ok) throw new Error(`API error ${resp.status}`);
       const data = await resp.json();
       setResults(data.results || []);
+      if (record) onSearch?.(trimmed, person);
     } catch (err) {
       console.error(err);
       setResults([]);
@@ -115,9 +118,25 @@ export default function SearchView({ activePerson, session }) {
   // Re-run search when person filter changes (if we already have results)
   useEffect(() => {
     if (searched && lastQueryRef.current) {
-      runSearch(lastQueryRef.current, activePerson);
+      // Filter change isn't a "new" search — don't add it to history
+      runSearch(lastQueryRef.current, activePerson, { record: false });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePerson]);
+
+  // Sidebar click or "New search" — replays the query without recording it
+  useEffect(() => {
+    if (!initialQuery) return;
+    setQuery(initialQuery.q);
+    if (initialQuery.q) {
+      runSearch(initialQuery.q, activePerson, { record: false });
+    } else {
+      setResults([]);
+      setSearched(false);
+      inputRef.current?.focus();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQuery]);
 
   function pickSuggestion(s) {
     setQuery(s);

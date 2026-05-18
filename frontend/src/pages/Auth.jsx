@@ -87,7 +87,7 @@ export default function Auth() {
               {tab === "login" ? "Welcome back" : "Create your account"}
             </h2>
             <p className="text-sm text-stone-500 mb-6">
-              {tab === "login" ? "Sign in to continue your conversations." : "Start exploring the teachings."}
+              {tab === "login" ? "Sign in to continue exploring." : "Start exploring the teachings."}
             </p>
 
             {/* Tabs */}
