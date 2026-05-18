@@ -40,7 +40,6 @@ BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages
 RERANKER_MODEL        = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 TOP_K             = 20      # semantic candidates fed to reranker
 TOP_K_FINAL       = 6       # chunks kept after reranking
-HYDE_WORD_LIMIT   = 8       # queries shorter than this trigger HyDE expansion
 GEMINI_MODEL      = "gemini-2.5-flash"
 MAX_TOKENS        = None  # no limit — use model default
 
@@ -283,19 +282,34 @@ def load_index():
 
 # ─── Semantic Search + Reranking ─────────────────────────────────────────────
 
+def _fmt_row(idx: int, score, metadata) -> str:
+    """One-line summary of a chunk for the search log."""
+    m = metadata[idx]
+    tags = m.get("tags", [])
+    tags_str = ", ".join(tags[:6]) + (f" (+{len(tags)-6} more)" if len(tags) > 6 else "")
+    return f"      [{idx:>5}] {score:>7.3f}  {m['title'][:50]:50s} | {tags_str}"
+
+
 def search(query: str, chunks, metadata, embeddings, embed_model,
            person_indices, reranker, bm25, bm25_tags,
-           person_filter: str = None, is_passage: bool = False,
+           person_filter: str = None, query_tags: list[str] | None = None,
            top_k: int = TOP_K, top_k_final: int = TOP_K_FINAL) -> list[dict]:
     """
     Hybrid BM25 + semantic search with RRF fusion, then cross-encoder reranking.
 
-    is_passage=True  → query is a HyDE-generated passage; embed as-is (no prefix).
-    is_passage=False → query is a user question; prepend BGE instruction prefix.
+    query_tags: canonical tags mapped from the question by expand_query_to_tags().
+                When provided, tag-BM25 scores against these tags instead of the
+                raw query tokens — this is the concept-level retrieval signal.
     """
-    # BGE requires an instruction prefix for queries (not for passage embeddings)
-    encode_text = query if is_passage else BGE_QUERY_INSTRUCTION + query
-    q_emb = embed_model.encode([encode_text], convert_to_numpy=True).astype("float32")[0]
+    LOG_K = 8   # top-K shown per signal in the log
+    print(f"\n[search] ════════════════════════════════════════════════════")
+    print(f"[search] query       : {query!r}  (person={person_filter})")
+    print(f"[search] query_tags  : {query_tags}")
+
+    # BGE requires an instruction prefix for queries
+    q_emb = embed_model.encode(
+        [BGE_QUERY_INSTRUCTION + query], convert_to_numpy=True
+    ).astype("float32")[0]
     q_emb /= (np.linalg.norm(q_emb) or 1)
 
     # Semantic scores across all chunks
@@ -303,10 +317,13 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
 
     # BM25 scores — full text
     tokens = re.findall(r'\w+', query.lower())
+    print(f"[search] BM25 tokens : {tokens}")
     bm25_scores = np.array(bm25.get_scores(tokens), dtype="float32")
 
-    # BM25 scores — canonical tags (normalised concept matching)
-    tag_scores = np.array(bm25_tags.get_scores(tokens), dtype="float32") if bm25_tags else np.zeros(len(chunks))
+    # BM25 scores — canonical tags. Use LLM-mapped tags when available;
+    # otherwise fall back to raw query tokens (e.g. exact-named entities).
+    tag_tokens = query_tags if query_tags else tokens
+    tag_scores = np.array(bm25_tags.get_scores(tag_tokens), dtype="float32") if bm25_tags else np.zeros(len(chunks))
 
     # Person filter: mask out irrelevant chunks with -inf so they rank last
     if person_filter and person_filter in person_indices:
@@ -320,6 +337,16 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
     sem_top  = np.argsort(sem_scores)[::-1][:top_k]
     bm25_top = np.argsort(bm25_scores)[::-1][:top_k]
     tag_top  = np.argsort(tag_scores)[::-1][:top_k]
+
+    print(f"\n[search] ── Semantic (BGE) top {LOG_K} ─────────────────────────")
+    for i in sem_top[:LOG_K]:
+        print(_fmt_row(int(i), float(sem_scores[int(i)]), metadata))
+    print(f"\n[search] ── Text BM25 top {LOG_K} ─────────────────────────────")
+    for i in bm25_top[:LOG_K]:
+        print(_fmt_row(int(i), float(bm25_scores[int(i)]), metadata))
+    print(f"\n[search] ── Tag BM25 top {LOG_K} ──────────────────────────────")
+    for i in tag_top[:LOG_K]:
+        print(_fmt_row(int(i), float(tag_scores[int(i)]), metadata))
 
     # Reciprocal Rank Fusion (RRF, k=60) across all three signals
     RRF_K     = 60
@@ -336,6 +363,12 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
         for idx in all_idxs
     }
     top_indices = sorted(rrf.keys(), key=lambda i: rrf[i], reverse=True)[:top_k]
+
+    print(f"\n[search] ── After RRF fusion top {LOG_K} ──────────────────────")
+    for i in top_indices[:LOG_K]:
+        s, b, t = sem_rank.get(i, '-'), bm25_rank.get(i, '-'), tag_rank.get(i, '-')
+        print(f"      [{i:>5}]  rrf={rrf[i]:.4f}  sem_rank={s} bm25_rank={b} tag_rank={t}  "
+              f"| {metadata[i]['title'][:40]}")
 
     candidates = [
         {
@@ -355,31 +388,52 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
             c["score"] = float(s)
         candidates.sort(key=lambda x: x["score"], reverse=True)
 
-    return candidates[:top_k_final]
+    final = candidates[:top_k_final]
+    print(f"\n[search] ── Final results after reranker ──────────────────")
+    for c in final:
+        print(_fmt_row(c["idx"], c.get("score", 0.0), metadata))
+    print(f"[search] ════════════════════════════════════════════════════\n")
+
+    return final
 
 
-def expand_query_hyde(question: str, person_filter: str | None) -> str:
+def expand_query_to_tags(question: str, canonical_tags: list[str]) -> list[str]:
     """
-    Hypothetical Document Embedding: ask Gemini to write what an ideal
-    passage from these texts might say. Embed that instead of the raw
-    question for better semantic retrieval on vague queries.
+    Map a user question to 3-8 canonical tags from the taxonomy. Returned
+    tags become the BM25-tag query, so retrieval matches passages by
+    *concept* rather than by surface words (e.g. "I feel hopeless" → despair,
+    surrender, faith). Output is filtered to the canonical vocabulary.
     """
-    person_hint = {
-        "vivekananda": "Swami Vivekananda",
-        "ramakrishna": "Sri Ramakrishna Paramahamsa",
-        "sarada":      "Sri Sarada Devi",
-    }.get(person_filter or "", "Sri Ramakrishna or Swami Vivekananda")
-
+    vocab = ", ".join(canonical_tags)
     prompt = (
-        f"Write 2-3 sentences that {person_hint} might have said or taught "
-        f"about the following topic. Use the vocabulary and style of Vedantic "
-        f"spiritual teachings.\n\nTopic: {question}"
+        "You are mapping a user's spiritual question to canonical tags from a fixed "
+        "vocabulary so we can retrieve relevant passages from the teachings of Sri "
+        "Ramakrishna, Swami Vivekananda, and Sri Sarada Devi.\n\n"
+        f"VOCABULARY (use ONLY these tags, exact spelling):\n{vocab}\n\n"
+        "INSTRUCTIONS:\n"
+        "- Pick 3-8 tags that best capture the question's topic.\n"
+        "- Prefer specific tags over generic ones.\n"
+        "- Output ONLY a comma-separated list of tags. No prose, no numbering.\n\n"
+        f"QUESTION: {question}\n\nTAGS:"
     )
     model    = genai.GenerativeModel(GEMINI_MODEL)
-    response = model.generate_content(
-        prompt, generation_config={"max_output_tokens": 120}
-    )
-    return response.text.strip()
+    response = model.generate_content(prompt)
+    raw = response.text.strip()
+    # Strip code fences / quotes / leading "TAGS:" if Gemini adds them
+    raw = re.sub(r"^```\w*|```$", "", raw).strip().strip("`").strip()
+    raw = re.sub(r"^tags?:\s*", "", raw, flags=re.I)
+
+    valid = set(canonical_tags)
+    seen: set[str] = set()
+    tags: list[str] = []
+    for t in raw.split(","):
+        t = t.strip().strip("\"'.").lower()
+        if t in valid and t not in seen:
+            seen.add(t)
+            tags.append(t)
+    if not tags:
+        raise ValueError(f"no canonical tags parsed from response: {raw!r}")
+    return tags
 
 
 def build_context(results: list[dict]) -> str:
@@ -399,7 +453,7 @@ CORS(app, origins=[
 ])
 
 # Globals populated at startup
-_chunks = _metadata = _embeddings = _embed_model = _pages = _person_indices = _reranker = _bm25 = _bm25_tags = None
+_chunks = _metadata = _embeddings = _embed_model = _pages = _person_indices = _reranker = _bm25 = _bm25_tags = _canonical_tags = None
 
 
 @app.route("/health")
@@ -493,18 +547,19 @@ def search_endpoint():
     if not query:
         return jsonify({"error": "Empty query"}), 400
 
-    search_query = query
-    if len(query.split()) < HYDE_WORD_LIMIT:
-        try:
-            search_query = expand_query_hyde(query, person_filter)
-            print(f"[HyDE/search] '{query}' → '{search_query[:80]}…'")
-        except Exception as e:
-            print(f"[HyDE/search] failed, using raw query: {e}")
+    print(f"\n[/search] ▶ user query: {query!r}  person={person_filter}")
 
-    is_hyde = search_query != query
-    results  = search(search_query, _chunks, _metadata, _embeddings,
+    query_tags: list[str] | None = None
+    try:
+        query_tags = expand_query_to_tags(query, _canonical_tags)
+        print(f"[/search] mapped tags: {query_tags}")
+    except Exception as e:
+        print(f"[/search] tag mapping failed, falling back to raw tokens: {e}")
+
+    results  = search(query, _chunks, _metadata, _embeddings,
                       _embed_model, _person_indices, _reranker, _bm25, _bm25_tags,
-                      person_filter, is_passage=is_hyde)
+                      person_filter, query_tags=query_tags)
+    print(f"[/search] ✓ returning {len(results)} results to client")
     cards    = generate_card_content(query, results)
 
     return jsonify({
@@ -534,20 +589,18 @@ def chat():
     if not question:
         return jsonify({"error": "Empty question"}), 400
 
-    # HyDE: for short/vague queries, generate a hypothetical passage first
-    # and use that as the search vector instead of the raw question.
-    search_query = question
-    if len(question.split()) < HYDE_WORD_LIMIT:
-        try:
-            search_query = expand_query_hyde(question, person_filter)
-            print(f"[HyDE] '{question}' → '{search_query[:80]}…'")
-        except Exception as e:
-            print(f"[HyDE] failed, falling back to raw query: {e}")
+    # Map the question to canonical tags (concept-level retrieval signal).
+    # Tag-BM25 then scores against these instead of raw query tokens.
+    query_tags: list[str] | None = None
+    try:
+        query_tags = expand_query_to_tags(question, _canonical_tags)
+        print(f"[/chat] mapped tags: {query_tags}")
+    except Exception as e:
+        print(f"[/chat] tag mapping failed, falling back to raw tokens: {e}")
 
-    is_hyde = search_query != question
-    results = search(search_query, _chunks, _metadata, _embeddings,
+    results = search(question, _chunks, _metadata, _embeddings,
                      _embed_model, _person_indices, _reranker, _bm25, _bm25_tags,
-                     person_filter, is_passage=is_hyde)
+                     person_filter, query_tags=query_tags)
     context = build_context(results)
     sources = [{"title": r["title"], "url": r["url"]} for r in results]
 
@@ -611,7 +664,7 @@ def chat():
 # ─── Startup (also called by gunicorn) ───────────────────────────────────────
 
 def _startup():
-    global _chunks, _metadata, _embeddings, _pages, _person_indices, _embed_model, _reranker, _bm25, _bm25_tags
+    global _chunks, _metadata, _embeddings, _pages, _person_indices, _embed_model, _reranker, _bm25, _bm25_tags, _canonical_tags
 
     missing = []
     if not os.environ.get("GOOGLE_API_KEY"):      missing.append("GOOGLE_API_KEY")
@@ -639,7 +692,10 @@ def _startup():
     tokenized_tags = [re.findall(r'\w+', s) for s in tag_strings]
     _bm25_tags = BM25Okapi(tokenized_tags) if any(tokenized_tags) else None
     tagged = sum(1 for m in _metadata if m.get("tags"))
-    print(f"✅  ({tagged:,}/{len(_metadata):,} chunks tagged)")
+    # Canonical vocabulary = every distinct tag ever applied to a chunk. Used
+    # by expand_query_to_tags() to constrain Gemini's output to known tags.
+    _canonical_tags = sorted({t for m in _metadata for t in m.get("tags", [])})
+    print(f"✅  ({tagged:,}/{len(_metadata):,} chunks tagged, {len(_canonical_tags)} unique tags)")
     print("\n🌸 Backend ready\n")
 
 
