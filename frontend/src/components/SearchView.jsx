@@ -218,8 +218,9 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
               </span>
               <div className="inline-flex rounded-lg border border-stone-200 bg-white p-0.5">
                 {[
-                  { key: "local", label: "Local" },
-                  { key: "api",   label: "Voyage API" },
+                  { key: "local", label: "BGE" },
+                  { key: "gte",   label: "GTE" },
+                  { key: "api",   label: "Voyage" },
                 ].map(m => (
                   <button
                     key={m.key}

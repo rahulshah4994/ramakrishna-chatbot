@@ -1,6 +1,8 @@
 # ── Large index files (stored in Supabase Storage) ────────────────────────────
 chunks.json
 embeddings.npy
+embeddings_voyage.npy
+embeddings_gte.npy
 crawl_cache.json
 
 # ── Python ────────────────────────────────────────────────────────────────────
