@@ -77,16 +77,21 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
   const [loading,  setLoading]  = useState(false);
   const [selected, setSelected] = useState(null);
   const [searched, setSearched] = useState(false);
+  // Experimental A/B toggle: which embedding space to search.
+  // "local" = on-device BGE model (default); "api" = Voyage API.
+  const [embedMode, setEmbedMode] = useState("local");
+  const [errorMsg,  setErrorMsg]  = useState("");
   const inputRef = useRef(null);
   const lastQueryRef = useRef("");
 
-  async function runSearch(q, person, { record = true } = {}) {
+  async function runSearch(q, person, { record = true, mode = embedMode } = {}) {
     if (loading) return;
     const trimmed = q.trim();
     if (!trimmed) return;
     setLoading(true);
     setSelected(null);
     setSearched(true);
+    setErrorMsg("");
     lastQueryRef.current = trimmed;
 
     try {
@@ -96,15 +101,23 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
           "Content-Type":  "application/json",
           "Authorization": `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ query: trimmed, person: person || null }),
+        body: JSON.stringify({ query: trimmed, person: person || null, mode }),
       });
-      if (!resp.ok) throw new Error(`API error ${resp.status}`);
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
+      if (resp.status === 409) {
+        // Voyage API mode unavailable — tell the user, don't show empty silence.
+        setResults([]);
+        setErrorMsg(data.error ||
+          "Voyage API search is not available. Switch to Local embeddings.");
+        return;
+      }
+      if (!resp.ok) throw new Error(data.error || `API error ${resp.status}`);
       setResults(data.results || []);
       if (record) onSearch?.(trimmed, person);
     } catch (err) {
       console.error(err);
       setResults([]);
+      setErrorMsg("Search failed. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -137,6 +150,15 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQuery]);
+
+  function handleModeChange(mode) {
+    if (mode === embedMode) return;
+    setEmbedMode(mode);
+    // Re-run the current query against the newly selected embedding space.
+    if (searched && lastQueryRef.current) {
+      runSearch(lastQueryRef.current, activePerson, { record: false, mode });
+    }
+  }
 
   function pickSuggestion(s) {
     setQuery(s);
@@ -187,6 +209,36 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
               >
                 {loading ? "…" : "Search"}
               </button>
+            </div>
+
+            {/* Experimental embeddings A/B toggle */}
+            <div className="mt-2 flex items-center gap-2">
+              <span className="text-[11px] text-stone-400 uppercase tracking-wide">
+                Embeddings
+              </span>
+              <div className="inline-flex rounded-lg border border-stone-200 bg-white p-0.5">
+                {[
+                  { key: "local", label: "Local" },
+                  { key: "api",   label: "Voyage API" },
+                ].map(m => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => handleModeChange(m.key)}
+                    disabled={loading}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-all ${
+                      embedMode === m.key
+                        ? "bg-maroon-500 text-white"
+                        : "text-stone-500 hover:text-maroon-500"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[10px] text-stone-300 italic">
+                experimental — A/B search quality
+              </span>
             </div>
           </form>
         </div>
@@ -250,8 +302,17 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
               </div>
             )}
 
+            {/* Error notice (e.g. Voyage API mode unavailable) */}
+            {!loading && errorMsg && (
+              <div className="mx-auto max-w-md rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 mb-4">
+                <p className="text-xs text-amber-800 leading-relaxed">
+                  {errorMsg}
+                </p>
+              </div>
+            )}
+
             {/* No results */}
-            {searched && !loading && results.length === 0 && (
+            {searched && !loading && !errorMsg && results.length === 0 && (
               <p className="text-center text-sm text-stone-400 pt-16">
                 No passages found. Try different words.
               </p>

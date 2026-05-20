@@ -38,6 +38,12 @@ load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), ".env"))
 EMBEDDING_MODEL       = "BAAI/bge-large-en-v1.5"
 BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 RERANKER_MODEL        = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+# Voyage API embeddings — used by the experimental "api" search mode. A SEPARATE
+# embedding space from the local BGE model; the two are never compared. "api"
+# mode needs embeddings_voyage.npy, built by the project-root embed_voyage.py.
+VOYAGE_MODEL      = "voyage-3.5"
+VOYAGE_API_KEY    = os.environ.get("VOYAGE_API_KEY", "")
 TOP_K             = 72      # candidates fused by RRF and fed to the reranker
 TOP_K_FINAL       = 24      # distinct pages returned to the client
 # Fast, no-thinking model — used only to map a query onto canonical tags.
@@ -48,6 +54,9 @@ _HERE           = os.path.dirname(__file__)
 _ROOT           = os.path.dirname(_HERE)
 CHUNKS_FILE     = os.path.join(_ROOT, "chunks.json")
 EMBEDDINGS_FILE = os.path.join(_ROOT, "embeddings.npy")
+# Optional Voyage-API embedding index (built by embed_voyage.py). When absent,
+# "api" search mode is unavailable but local mode is unaffected.
+EMBEDDINGS_VOYAGE_FILE = os.path.join(_ROOT, "embeddings_voyage.npy")
 
 # Supabase Storage — public bucket called "index"
 SUPABASE_URL    = os.environ.get("SUPABASE_URL", "").rstrip("/")
@@ -179,12 +188,30 @@ def _fmt_row(idx: int, score, metadata) -> str:
     return f"      [{idx:>5}] {score:>7.3f}  {m['title'][:50]:50s} | {tags_str}"
 
 
-def search(query: str, chunks, metadata, embeddings, embed_model,
+def embed_query_bge(query: str, embed_model) -> np.ndarray:
+    """Encode a user query with the local BGE model → normalized float32 vector.
+
+    BGE requires the instruction prefix on queries (not on indexed passages).
+    """
+    q_emb = embed_model.encode(
+        [BGE_QUERY_INSTRUCTION + query], convert_to_numpy=True
+    ).astype("float32")[0]
+    q_emb /= (np.linalg.norm(q_emb) or 1)
+    return q_emb
+
+
+def search(query: str, q_emb, chunks, metadata, embeddings,
            person_indices, reranker, bm25, bm25_tags,
            person_filter: str = None, query_tags: list[str] | None = None,
            top_k: int = TOP_K, top_k_final: int = TOP_K_FINAL) -> list[dict]:
     """
     Hybrid BM25 + semantic search with RRF fusion, then cross-encoder reranking.
+
+    The caller supplies the semantic signal directly:
+      q_emb       — a normalized query vector (np.ndarray)
+      embeddings  — the chunk-embeddings matrix to score against
+    Both must come from the SAME embedding space (local BGE or Voyage API).
+    `query` is still the raw text, used for BM25 tokens and the reranker.
 
     query_tags: canonical tags mapped from the question by expand_query_to_tags().
                 When provided, tag-BM25 scores against these tags instead of the
@@ -194,12 +221,6 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
     print(f"\n[search] ════════════════════════════════════════════════════")
     print(f"[search] query       : {query!r}  (person={person_filter})")
     print(f"[search] query_tags  : {query_tags}")
-
-    # BGE requires an instruction prefix for queries
-    q_emb = embed_model.encode(
-        [BGE_QUERY_INSTRUCTION + query], convert_to_numpy=True
-    ).astype("float32")[0]
-    q_emb /= (np.linalg.norm(q_emb) or 1)
 
     # Semantic scores across all chunks
     sem_scores = embeddings @ q_emb
@@ -297,6 +318,22 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
     return final
 
 
+def embed_query_voyage(query: str) -> np.ndarray:
+    """
+    Embed a single query string via the Voyage API (voyage-3.5, input_type
+    "query") → normalized float32 vector. Used only by "api" search mode; the
+    result must only be compared against embeddings_voyage.npy vectors.
+    """
+    import voyageai
+    client = voyageai.Client(api_key=VOYAGE_API_KEY)
+    result = client.embed(
+        [query], model=VOYAGE_MODEL, input_type="query", truncation=True,
+    )
+    q_emb = np.asarray(result.embeddings[0], dtype="float32")
+    q_emb /= (np.linalg.norm(q_emb) or 1)
+    return q_emb
+
+
 def expand_query_to_tags(question: str, canonical_tags: list[str]) -> list[str]:
     """
     Map a user question to 3-8 canonical tags from the taxonomy. Returned
@@ -347,6 +384,8 @@ CORS(app, origins=[
 
 # Globals populated at startup
 _chunks = _metadata = _embeddings = _embed_model = _pages = _person_indices = _reranker = _bm25 = _bm25_tags = _canonical_tags = None
+# Voyage-API chunk embeddings — None unless embeddings_voyage.npy is present.
+_embeddings_voyage = None
 
 
 @app.route("/health")
@@ -404,11 +443,20 @@ def search_endpoint():
     body          = request.get_json(force=True)
     query         = body.get("query", "").strip()
     person_filter = body.get("person", None)
+    mode          = body.get("mode", "local")   # 'local' (BGE) | 'api' (Voyage)
 
     if not query:
         return jsonify({"error": "Empty query"}), 400
 
-    print(f"\n[/search] ▶ user query: {query!r}  person={person_filter}")
+    if mode == "api" and (_embeddings_voyage is None or not VOYAGE_API_KEY):
+        return jsonify({
+            "error": "Voyage API mode is unavailable. It needs "
+                     "embeddings_voyage.npy in the project root (generated by "
+                     "embed_voyage.py) and a VOYAGE_API_KEY in backend/.env. "
+                     "Switch to Local embeddings."
+        }), 409
+
+    print(f"\n[/search] ▶ user query: {query!r}  person={person_filter}  mode={mode}")
 
     query_tags: list[str] | None = None
     try:
@@ -417,8 +465,24 @@ def search_endpoint():
     except Exception as e:
         print(f"[/search] tag mapping failed, falling back to raw tokens: {e}")
 
-    results  = search(query, _chunks, _metadata, _embeddings,
-                      _embed_model, _person_indices, _reranker, _bm25, _bm25_tags,
+    # Pick the embedding space: local BGE (default) or Voyage API. Never mixed —
+    # the query vector and the chunk matrix always come from the same space.
+    if mode == "api":
+        try:
+            q_emb = embed_query_voyage(query)
+        except Exception as e:
+            print(f"[/search] Voyage query embedding failed: {e}")
+            return jsonify({
+                "error": "Failed to embed the query via the Voyage API. "
+                         "Switch to Local embeddings or try again."
+            }), 502
+        embeddings_matrix = _embeddings_voyage
+    else:
+        q_emb = embed_query_bge(query, _embed_model)
+        embeddings_matrix = _embeddings
+
+    results  = search(query, q_emb, _chunks, _metadata, embeddings_matrix,
+                      _person_indices, _reranker, _bm25, _bm25_tags,
                       person_filter, query_tags=query_tags)
     print(f"[/search] ✓ returning {len(results)} results to client")
 
@@ -438,6 +502,27 @@ def search_endpoint():
 
 
 # ─── Startup (also called by gunicorn) ───────────────────────────────────────
+
+def _load_voyage_embeddings():
+    """
+    Load + L2-normalize embeddings_voyage.npy into _embeddings_voyage if present.
+    Absent → _embeddings_voyage stays None and "api" mode is disabled; local
+    mode is unaffected either way.
+    """
+    global _embeddings_voyage
+    if not os.path.exists(EMBEDDINGS_VOYAGE_FILE):
+        _embeddings_voyage = None
+        print("ℹ️  embeddings_voyage.npy not found — Voyage 'api' mode disabled. "
+              "Run  python embed_voyage.py  to enable it.")
+        return
+    emb = np.load(EMBEDDINGS_VOYAGE_FILE).astype("float32")
+    norms = np.linalg.norm(emb, axis=1, keepdims=True)
+    norms[norms == 0] = 1
+    emb /= norms
+    _embeddings_voyage = emb
+    print(f"✅  Loaded embeddings_voyage.npy — Voyage 'api' mode ready "
+          f"({emb.shape[0]:,} chunks, dim {emb.shape[1]})")
+
 
 def _startup():
     global _chunks, _metadata, _embeddings, _pages, _person_indices, _embed_model, _reranker, _bm25, _bm25_tags, _canonical_tags
@@ -472,6 +557,7 @@ def _startup():
     # by expand_query_to_tags() to constrain Gemini's output to known tags.
     _canonical_tags = sorted({t for m in _metadata for t in m.get("tags", [])})
     print(f"✅  ({tagged:,}/{len(_metadata):,} chunks tagged, {len(_canonical_tags)} unique tags)")
+    _load_voyage_embeddings()
     print("\n🌸 Backend ready\n")
 
 

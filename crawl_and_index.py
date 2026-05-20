@@ -439,6 +439,43 @@ def chunk_text(text: str, chunk_size: int) -> list[str]:
     return chunks
 
 
+def clean_title_label(title: str) -> str:
+    """
+    Derive a clean "Book — Chapter"-style structural label from a page title.
+
+    Pure helper used to build the context header prepended before embedding.
+    Steps:
+      • collapse all whitespace runs to single spaces and trim,
+      • strip obvious site-name noise (the site name / domain) when it appears
+        as a separator-delimited segment,
+      • normalize the remaining segment separators (| , :, -, –, —, ») to a
+        single em-dash so the label reads "Book — Chapter".
+    Returns "" when the title is empty or becomes empty after cleaning.
+    """
+    if not title:
+        return ""
+
+    label = " ".join(title.split())  # collapse whitespace
+    if not label:
+        return ""
+
+    # Split on common title separators so we can drop site-name segments.
+    segments = [s.strip() for s in re.split(r'\s*[|»·]\s*|\s+[-–—:]\s+', label)]
+    segments = [s for s in segments if s]
+
+    # Drop segments that are obvious site-name / domain noise.
+    NOISE_RE = re.compile(
+        r'(ramakrishnavivekananda|ramakrishna[\s-]*vivekananda(?:\.info)?'
+        r'|\.info\b|www\.)',
+        re.IGNORECASE,
+    )
+    kept = [s for s in segments if not NOISE_RE.search(s)]
+    if not kept:
+        kept = segments  # all segments looked like noise — keep them rather than lose everything
+
+    return " — ".join(kept).strip()
+
+
 def is_low_value_page(text: str) -> bool:
     """
     Detect table-of-contents / index pages so they can be skipped before
@@ -482,11 +519,19 @@ def is_low_value_page(text: str) -> bool:
 
 # ─── LLM Tagging ─────────────────────────────────────────────────────────────
 
-def tag_chunks_batch(chunks: list[str], gemini_model) -> list[list[str]]:
+def tag_chunks_batch(chunks: list[str], gemini_model) -> list[dict]:
     """
-    Send a batch of chunks to Gemini and return a list of tag lists.
-    Each chunk gets 5-12 tags chosen from CANONICAL_TAGS across multiple facets.
-    Falls back to [] for any chunk that can't be parsed.
+    Send a batch of chunks to Gemini and return, per chunk, a dict:
+        {"tags": list[str], "context": str}
+
+    - "tags": 5-12 canonical tags chosen from CANONICAL_TAGS across facets.
+    - "context": a one-sentence "This passage discusses X" line used as the
+      semantic part of the lightweight Contextual-Retrieval header. Folded into
+      this SAME LLM call (one extra output line per chunk, no extra request).
+
+    Falls back to {"tags": [], "context": ""} for any chunk that can't be
+    parsed. A tag-line that parses but whose context-line is missing/garbled
+    still keeps its tags — the two outputs degrade independently.
     """
     facets_str = "\n".join(
         f"  {facet}: {', '.join(tags)}"
@@ -508,10 +553,18 @@ INSTRUCTIONS:
 - Total tags per passage: 5-12.
 - Use ONLY tags shown above. Do not invent new tags or alter spelling.
 - Match tags by their exact lowercase snake_case form.
+- ALSO write ONE short sentence of context for each passage, beginning with
+  "This passage discusses ", summarising what the passage is about. Keep it
+  under 25 words and on a single line.
 
-OUTPUT FORMAT (one line per passage, comma-separated tags):
-1: tag1, tag2, tag3, tag4, tag5
-2: tag1, tag2, tag3
+OUTPUT FORMAT — for each passage emit EXACTLY two lines, in this order:
+T<n>: tag1, tag2, tag3, tag4, tag5
+C<n>: This passage discusses ...
+For example:
+T1: brahman, maya, devotion_bhakti
+C1: This passage discusses the nature of Brahman and the veil of maya.
+T2: ...
+C2: ...
 ...
 
 PASSAGES:
@@ -522,20 +575,40 @@ PASSAGES:
         # cap eats into its reasoning budget, truncating actual output.
         response = gemini_model.generate_content(prompt)
         raw = response.text.strip()
-        results: list[list[str]] = [[] for _ in chunks]
+        results: list[dict] = [{"tags": [], "context": ""} for _ in chunks]
         valid = set(CANONICAL_TAGS)
         MAX_TAGS = 20  # cap to defend against generation loops (model spamming one token)
-        # Accept either "1:" or "[1]" prefix (different Gemini variants use different formats)
-        prefix_re = re.compile(r'^\s*(?:\[(\d+)\]|(\d+):)\s*(.*)$')
+        MAX_CONTEXT_CHARS = 300  # defend against runaway context lines
+        # Tag line: "T1:" / "1:" / "1." / "[1]" / "[1]:" prefixes (Gemini
+        # variants differ). The "[n]" bracket form may omit the trailing
+        # separator; the bare-number and "T" forms require one.
+        tag_re = re.compile(
+            r'^\s*(?:T\s*(\d+)\s*[:.\)]|\[(\d+)\]\s*[:.\)]?|(\d+)\s*[:.\)])\s*(.*)$',
+            re.IGNORECASE,
+        )
+        # Context line: "C1:" prefix.
+        ctx_re = re.compile(r'^\s*C\s*(\d+)\s*[:.\)]\s*(.*)$', re.IGNORECASE)
         for line in raw.splitlines():
-            m = prefix_re.match(line)
+            # Context lines first — a "C<n>:" must not be mistaken for a tag line.
+            cm = ctx_re.match(line)
+            if cm:
+                try:
+                    idx = int(cm.group(1)) - 1
+                except ValueError:
+                    continue
+                if 0 <= idx < len(chunks):
+                    ctx = " ".join(cm.group(2).split())[:MAX_CONTEXT_CHARS].strip()
+                    results[idx]["context"] = ctx
+                continue
+
+            m = tag_re.match(line)
             if not m:
                 continue
-            num_str = m.group(1) or m.group(2)
-            tags_part = m.group(3)
+            num_str = m.group(1) or m.group(2) or m.group(3)
+            tags_part = m.group(4)
             try:
                 idx = int(num_str) - 1
-            except ValueError:
+            except (ValueError, TypeError):
                 continue
             if 0 <= idx < len(chunks):
                 # Dedupe (preserve order), filter by canonical vocab, cap length
@@ -548,17 +621,23 @@ PASSAGES:
                         cleaned.append(t)
                         if len(cleaned) >= MAX_TAGS:
                             break
-                results[idx] = cleaned
+                results[idx]["tags"] = cleaned
         return results
     except Exception as e:
         print(f"  [tagging] batch failed: {e}")
-        return [[] for _ in chunks]
+        return [{"tags": [], "context": ""} for _ in chunks]
 
 
 def tag_all_chunks(chunks: list[str], metadata: list[dict]) -> None:
     """
-    Tag every chunk in-place (sets metadata[i]['tags']).
-    Skips chunks that already have tags (for resumability).
+    Tag every chunk in-place: sets metadata[i]['tags'] and metadata[i]['semantic_context']
+    (the one-sentence "This passage discusses X" line from the LLM).
+
+    Resumability: a chunk is (re)processed when it is missing tags OR missing
+    'semantic_context'. Because the semantic context now also comes from this
+    pass, a chunk that already has tags but predates this feature (no
+    'semantic_context' key) is NOT skipped — it is re-sent so the context line
+    gets filled in.
     Processes in batches of TAG_BATCH_SIZE with a short delay between calls.
     """
     api_key = os.environ.get("GOOGLE_API_KEY", "")
@@ -569,20 +648,24 @@ def tag_all_chunks(chunks: list[str], metadata: list[dict]) -> None:
     genai.configure(api_key=api_key)
     model = genai.GenerativeModel(GEMINI_MODEL)
 
-    # Find chunks that still need tagging
-    untagged = [i for i, m in enumerate(metadata) if not m.get("tags")]
-    if not untagged:
+    # Find chunks that still need processing: missing tags OR missing semantic context.
+    pending = [
+        i for i, m in enumerate(metadata)
+        if not m.get("tags") or "semantic_context" not in m
+    ]
+    if not pending:
         print("   → All chunks already tagged.")
         return
 
-    print(f"🏷  Tagging {len(untagged):,} chunks in batches of {TAG_BATCH_SIZE}…")
-    batches = [untagged[i:i+TAG_BATCH_SIZE] for i in range(0, len(untagged), TAG_BATCH_SIZE)]
+    print(f"🏷  Tagging {len(pending):,} chunks in batches of {TAG_BATCH_SIZE}…")
+    batches = [pending[i:i+TAG_BATCH_SIZE] for i in range(0, len(pending), TAG_BATCH_SIZE)]
 
     for b_num, batch_idxs in enumerate(tqdm(batches, unit="batch")):
         batch_chunks = [chunks[i] for i in batch_idxs]
-        tag_lists = tag_chunks_batch(batch_chunks, model)
-        for idx, tags in zip(batch_idxs, tag_lists):
-            metadata[idx]["tags"] = tags
+        batch_results = tag_chunks_batch(batch_chunks, model)
+        for idx, result in zip(batch_idxs, batch_results):
+            metadata[idx]["tags"] = result["tags"]
+            metadata[idx]["semantic_context"] = result["context"]
         # Brief pause to stay within rate limits
         if b_num < len(batches) - 1:
             time.sleep(0.5)
@@ -707,20 +790,46 @@ def build_index(pages: list[dict]):
         kept_pages.append(page)
         person = tag_person(page["url"], page["title"])
         chunks = chunk_text(page["text"], CHUNK_SIZE)
-        for chunk in chunks:
+        n_chunks = len(chunks)
+        for position, chunk in enumerate(chunks):
             all_chunks.append(chunk)
             all_metadata.append({
-                "url":    page["url"],
-                "title":  page["title"],
-                "person": person,
+                "url":      page["url"],
+                "title":    page["title"],
+                "person":   person,
+                # Chunk position metadata (Step 6): where this chunk sits in its page.
+                "position": position,
+                "n_chunks": n_chunks,
             })
 
     skipped = len(pages) - len(kept_pages)
     print(f"   → {len(all_chunks):,} chunks from {len(kept_pages):,} pages "
           f"({skipped:,} low-value pages skipped)")
 
-    # Tag every chunk with canonical concept labels via Gemini
+    # Tag every chunk with canonical concept labels via Gemini.
+    # This pass also fills metadata[i]['semantic_context'] (one-sentence summary).
     tag_all_chunks(all_chunks, all_metadata)
+
+    # ── Contextual-Retrieval header (Step 5) ──────────────────────────────────
+    # Compose, per chunk, a short context header = "<structural label>. <semantic
+    # context>". The structural label is derived from the page title; the semantic
+    # context is the LLM one-liner from the tagging pass. The composed header is
+    # stored in metadata[i]['context'] so a separate re-embedding process can
+    # read it for the A/B test. The header is ONLY prepended to the embedding
+    # input — the clean chunk text saved in chunks.json is left untouched.
+    embedding_inputs: list[str] = []
+    for i, chunk in enumerate(all_chunks):
+        m = all_metadata[i]
+        label = clean_title_label(m.get("title", ""))
+        semantic = (m.get("semantic_context") or "").strip()
+        # Compose: structural label + semantic sentence; either part may be empty.
+        parts = [p for p in (label, semantic) if p]
+        context = ". ".join(parts)
+        if context and not context.endswith("."):
+            context += "."
+        m["context"] = context  # stored metadata field — read by the A/B re-embedder
+        # Embedding input: header + chunk, or just the chunk when no context.
+        embedding_inputs.append(f"{context}\n\n{chunk}" if context else chunk)
 
     # Build a page lookup: url → {title, text}
     # Full page text is stored so app.py can serve coherent passages
@@ -748,8 +857,10 @@ def build_index(pages: list[dict]):
     print("   (First run downloads the model ~80 MB — please wait)")
     model = SentenceTransformer(EMBEDDING_MODEL)
 
+    # Embed header+chunk inputs (Contextual Retrieval). The raw chunk text in
+    # chunks.json stays clean — only these embedding inputs carry the header.
     embeddings = model.encode(
-        all_chunks,
+        embedding_inputs,
         show_progress_bar=True,
         batch_size=64,
         convert_to_numpy=True,
