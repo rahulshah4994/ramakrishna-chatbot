@@ -38,9 +38,10 @@ load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), ".env"))
 EMBEDDING_MODEL       = "BAAI/bge-large-en-v1.5"
 BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 RERANKER_MODEL        = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-TOP_K             = 20      # semantic candidates fed to reranker
-TOP_K_FINAL       = 6       # chunks kept after reranking
-GEMINI_MODEL      = "gemini-2.5-flash"
+TOP_K             = 72      # candidates fused by RRF and fed to the reranker
+TOP_K_FINAL       = 24      # distinct pages returned to the client
+# Fast, no-thinking model — used only to map a query onto canonical tags.
+GEMINI_TAG_MODEL  = "gemini-2.5-flash-lite"
 
 # Index files are built by crawl_and_index.py in the project root
 _HERE           = os.path.dirname(__file__)
@@ -276,10 +277,21 @@ def search(query: str, chunks, metadata, embeddings, embed_model,
             c["score"] = float(s)
         candidates.sort(key=lambda x: x["score"], reverse=True)
 
-    final = candidates[:top_k_final]
-    print(f"\n[search] ── Final results after reranker ──────────────────")
+    # Collapse to one card per page: keep each page's best-scoring chunk and
+    # count how many of its chunks matched — a relevance signal for the UI.
+    by_url: dict[str, dict] = {}
+    for c in candidates:
+        existing = by_url.get(c["url"])
+        if existing:
+            existing["matches"] += 1
+        else:
+            c["matches"] = 1
+            by_url[c["url"]] = c
+    final = list(by_url.values())[:top_k_final]
+
+    print(f"\n[search] ── Final: {len(final)} pages (deduped from {len(candidates)} chunks) ──")
     for c in final:
-        print(_fmt_row(c["idx"], c.get("score", 0.0), metadata))
+        print(_fmt_row(c["idx"], c.get("score", 0.0), metadata) + f"  ×{c['matches']}")
     print(f"[search] ════════════════════════════════════════════════════\n")
 
     return final
@@ -304,7 +316,7 @@ def expand_query_to_tags(question: str, canonical_tags: list[str]) -> list[str]:
         "- Output ONLY a comma-separated list of tags. No prose, no numbering.\n\n"
         f"QUESTION: {question}\n\nTAGS:"
     )
-    model    = genai.GenerativeModel(GEMINI_MODEL)
+    model    = genai.GenerativeModel(GEMINI_TAG_MODEL)
     response = model.generate_content(prompt)
     raw = response.text.strip()
     # Strip code fences / quotes / leading "TAGS:" if Gemini adds them
@@ -342,79 +354,47 @@ def health():
     return jsonify({"status": "ok", "chunks": len(_chunks) if _chunks else 0})
 
 
-def _clean_md(text: str) -> str:
-    """Strip markdown bold/italic markers from a string."""
-    return re.sub(r"\*{1,2}(.+?)\*{1,2}", r"\1", text).strip()
-
-
-def generate_card_content(query: str, results: list[dict]) -> list[dict]:
+def extract_snippet(query: str, text: str,
+                    query_tags: list[str] | None = None,
+                    max_len: int = 320) -> str:
     """
-    One Gemini call per search. For each result returns:
-      summary  — 20-30 word headline naming the specific teaching
-      highlight — the 1-2 most relevant verbatim sentences from the passage
+    Pick the passage's most query-relevant sentence(s) — purely lexical, no LLM.
 
-    Falls back to {summary: title, highlight: ""} on failure.
+    Scores every sentence by how many query / query-tag words it contains, then
+    grows the best-scoring sentence with its neighbours until the snippet reads
+    as a substantial excerpt. Instant: no model call, no network round-trip.
     """
-    if not results:
-        return []
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s.strip()]
+    if not sentences:
+        return text[:max_len].strip()
 
-    numbered_passages = "\n\n".join(
-        f"[{i+1}] Source: {r['title']}\n{r['text'][:700]}"
-        for i, r in enumerate(results)
-    )
+    terms = set(re.findall(r"\w+", query.lower()))
+    for t in (query_tags or []):
+        terms.update(re.findall(r"\w+", t.lower()))
+    terms = {t for t in terms if len(t) > 2}   # drop tiny stopword-ish tokens
 
-    prompt = f"""\
-A seeker asked: "{query}"
+    scores = [len(set(re.findall(r"\w+", s.lower())) & terms) for s in sentences]
+    best   = max(range(len(sentences)), key=lambda i: scores[i])
+    if scores[best] == 0:
+        best = 0   # nothing matched — fall back to the passage opening
 
-Below are {len(results)} passages from the teachings of Sri Ramakrishna, Swami Vivekananda, and Sri Sarada Devi.
+    # Grow around the best sentence until the snippet is substantial
+    lo = hi = best
+    snippet = sentences[best]
+    while len(snippet) < 180 and (lo > 0 or hi < len(sentences) - 1):
+        if hi < len(sentences) - 1:
+            hi += 1
+        else:
+            lo -= 1
+        snippet = " ".join(sentences[lo:hi + 1])
 
-For each numbered passage output TWO lines in exactly this format:
-SUMMARY: <6-9 word punchy headline — name the core teaching or technique, no filler words>
-HIGHLIGHT: <copy the 1-2 most relevant sentences verbatim from the passage — exact words, no paraphrasing>
-
-Separate each passage block with a blank line. No other text.
-
-Example output for passage about mind and lake metaphor:
-SUMMARY: Still the mind like a calm lake
-HIGHLIGHT: The mind is like a lake, and every thought creates ripples. The calmer it becomes, the more it reflects the true nature of things.
-
-{numbered_passages}"""
-
-    try:
-        model    = genai.GenerativeModel(GEMINI_MODEL)
-        response = model.generate_content(prompt)
-        raw = response.text.strip()
-        print(f"[card_content] raw ({response.usage_metadata.total_token_count} tok):\n{raw}\n")
-
-        # Parse blocks separated by blank lines or by [n] markers
-        cards = []
-        current = {"summary": "", "highlight": ""}
-        for line in raw.split("\n"):
-            line = line.strip()
-            if line.upper().startswith("SUMMARY:"):
-                current["summary"] = _clean_md(line[8:].strip())
-            elif line.upper().startswith("HIGHLIGHT:"):
-                hl = _clean_md(line[10:].strip()).strip('"').strip()
-                current["highlight"] = hl
-                cards.append(current)
-                current = {"summary": "", "highlight": ""}
-            elif current["summary"] and not current["highlight"]:
-                # Summary continuation line
-                current["summary"] += " " + _clean_md(line)
-
-        # Flush any unterminated block
-        if current["summary"] and len(cards) < len(results):
-            cards.append(current)
-
-        # Pad if Gemini returned fewer than expected
-        for i in range(len(cards), len(results)):
-            cards.append({"summary": results[i]["title"], "highlight": ""})
-
-        return cards[:len(results)]
-
-    except Exception as e:
-        print(f"[card_content] failed: {e}")
-        return [{"summary": r["title"], "highlight": ""} for r in results]
+    snippet = snippet.strip()
+    if len(snippet) > max_len:
+        cut = snippet.rfind(" ", 0, max_len)
+        snippet = snippet[:cut if cut > 0 else max_len].rstrip() + "…"
+    if snippet and snippet[0].islower():
+        snippet = "…" + snippet   # chunk started mid-sentence
+    return snippet
 
 
 @app.route("/search", methods=["POST"])
@@ -441,19 +421,18 @@ def search_endpoint():
                       _embed_model, _person_indices, _reranker, _bm25, _bm25_tags,
                       person_filter, query_tags=query_tags)
     print(f"[/search] ✓ returning {len(results)} results to client")
-    cards    = generate_card_content(query, results)
 
     return jsonify({
         "results": [
             {
-                "text":      r["text"],
-                "title":     r["title"],
-                "url":       r["url"],
-                "person":    _metadata[r["idx"]].get("person", "general"),
-                "summary":   cards[i]["summary"],
-                "highlight": cards[i]["highlight"],
+                "text":    r["text"],
+                "title":   r["title"],
+                "url":     r["url"],
+                "person":  _metadata[r["idx"]].get("person", "general"),
+                "matches": r["matches"],
+                "snippet": extract_snippet(query, r["text"], query_tags),
             }
-            for i, r in enumerate(results)
+            for r in results
         ]
     })
 

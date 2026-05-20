@@ -8,6 +8,10 @@ This will create two files:
     - chunks.json       (text chunks + metadata)
     - embeddings.npy    (vector embeddings for semantic search)
 
+Page text is split into chunks at paragraph boundaries (whole paragraphs are
+packed up to a target word count — paragraphs are never split mid-way), and
+table-of-contents / index pages are skipped as low-value noise.
+
 The crawl respects the site by adding a small delay between requests.
 Depending on site size this may take 30–90 minutes. Progress is saved
 continuously so you can resume if interrupted.
@@ -35,8 +39,7 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "backend", ".env"))
 BASE_URL = "https://www.ramakrishnavivekananda.info"
 CRAWL_DELAY = 0.6          # seconds between requests (be polite)
 MAX_PAGES   = 5000         # safety cap; set to None for unlimited
-CHUNK_SIZE  = 400          # words per chunk
-CHUNK_OVERLAP = 60         # word overlap between adjacent chunks
+CHUNK_SIZE  = 250          # target words per chunk (paragraph-packed, not a hard window)
 EMBEDDING_MODEL = "BAAI/bge-large-en-v1.5"   # 1024-dim, much stronger semantic alignment
 
 # Section entry-point URLs. The crawler seeds from these pages and restricts
@@ -338,7 +341,14 @@ def tag_person(url: str, title: str) -> str:
 
 
 def extract_text(soup: BeautifulSoup) -> str:
-    """Return clean body text, removing nav/script/style noise."""
+    """
+    Return clean body text, removing nav/script/style noise.
+
+    Text is collected per block-level element (<p>, <blockquote>, <li>) so that
+    real paragraph boundaries survive. Paragraphs are joined by "\\n\\n" — this
+    lets chunk_text() pack whole paragraphs instead of blindly windowing words.
+    If no block elements yield text, falls back to the old flattened behaviour.
+    """
     body = soup.body or soup  # restrict to <body> so <title> in <head> is excluded
     # Standard structural tags
     for tag in body(["script", "style", "nav", "footer", "header", "h2", "table"]):
@@ -349,20 +359,125 @@ def extract_text(soup: BeautifulSoup) -> str:
     # Chapter/section number labels: <p class="center">CHAPTER V</p>
     for tag in body.find_all("p", class_="center"):
         tag.decompose()
+
+    # Collect text per block-level element, preserving paragraph boundaries.
+    paragraphs: list[str] = []
+    for el in body.find_all(["p", "blockquote", "li"]):
+        para = " ".join(el.get_text(separator=" ").split())
+        if para:
+            paragraphs.append(para)
+
+    if paragraphs:
+        return "\n\n".join(paragraphs)
+
+    # Fallback: no recognisable block elements — flatten everything as before.
     return " ".join(body.get_text(separator=" ").split())
 
 
-def chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
-    words = text.split()
-    if not words:
+def chunk_text(text: str, chunk_size: int) -> list[str]:
+    """
+    Pack whole paragraphs into chunks of roughly `chunk_size` words.
+
+    Paragraphs (separated by "\\n\\n") are greedily accumulated until adding the
+    next one would push the chunk past the target word count; the chunk is then
+    emitted and a fresh one started at that paragraph boundary. A paragraph is
+    NEVER split across chunks — the only exception is a single oversized lone
+    paragraph (> 1.6x target), which is hard-split on word count as a last
+    resort. A trailing chunk shorter than ~30 words is merged into the previous
+    chunk when one exists.
+    """
+    MIN_WORDS = 30
+    OVERSIZE  = int(chunk_size * 1.6)
+
+    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+    if not paragraphs:
         return []
-    chunks = []
-    step = max(chunk_size - overlap, 1)
-    for start in range(0, len(words), step):
-        chunk = " ".join(words[start : start + chunk_size])
-        if len(chunk.split()) >= 30:   # skip tiny fragments
-            chunks.append(chunk)
+
+    chunks: list[str] = []
+    current: list[str] = []
+    current_words = 0
+
+    def flush():
+        nonlocal current, current_words
+        if current:
+            chunks.append("\n\n".join(current))
+            current = []
+            current_words = 0
+
+    for para in paragraphs:
+        para_words = len(para.split())
+
+        # Oversized lone paragraph: hard-split as a last resort.
+        if para_words > OVERSIZE:
+            flush()
+            words = para.split()
+            for start in range(0, len(words), chunk_size):
+                piece = " ".join(words[start : start + chunk_size])
+                if len(piece.split()) >= MIN_WORDS:
+                    chunks.append(piece)
+                elif chunks:
+                    chunks[-1] = chunks[-1] + "\n\n" + piece
+                else:
+                    chunks.append(piece)
+            continue
+
+        # Would adding this paragraph overflow the current chunk? If so, emit
+        # the current chunk and start fresh at this paragraph boundary.
+        if current and current_words + para_words > chunk_size:
+            flush()
+
+        current.append(para)
+        current_words += para_words
+
+    flush()
+
+    # Merge a too-short trailing chunk into the previous one.
+    if len(chunks) >= 2 and len(chunks[-1].split()) < MIN_WORDS:
+        tail = chunks.pop()
+        chunks[-1] = chunks[-1] + "\n\n" + tail
+
     return chunks
+
+
+def is_low_value_page(text: str) -> bool:
+    """
+    Detect table-of-contents / index pages so they can be skipped before
+    chunking. These pages are lists of short title fragments and numbers — they
+    pollute semantic search without carrying any teaching content.
+
+    Conservative by design: only clear junk is flagged, since a false positive
+    discards real content. A page is low-value when EITHER:
+      • it has many paragraphs whose median length is very low and most are
+        short (a classic ToC list shape), OR
+      • its text is dominated by short numbered entries / contents markers.
+    """
+    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+    if not paragraphs:
+        return False
+
+    word_counts = sorted(len(p.split()) for p in paragraphs)
+    n = len(word_counts)
+    median = word_counts[n // 2]
+    short_frac = sum(1 for w in word_counts if w < 8) / n
+
+    # Shape test: lots of paragraphs, tiny median, mostly short entries.
+    if n >= 10 and median < 12 and short_frac >= 0.6:
+        return True
+
+    # Marker test: count numbered-entry paragraphs and contents markers.
+    numbered = sum(1 for p in paragraphs if re.match(r'^\d+[.)]', p.strip()))
+    marker_re = re.compile(
+        r'\b(contents|part\s+(one|two|three|four|five|i|ii|iii|iv|v)|chapter)\b',
+        re.IGNORECASE,
+    )
+    has_markers = sum(1 for p in paragraphs if marker_re.search(p)) >= 2
+
+    if n >= 10 and numbered / n >= 0.5:
+        return True
+    if n >= 10 and has_markers and median < 15 and short_frac >= 0.5:
+        return True
+
+    return False
 
 
 # ─── LLM Tagging ─────────────────────────────────────────────────────────────
@@ -583,10 +698,15 @@ def build_index(pages: list[dict]):
     print("\n📄 Chunking pages…")
     all_chunks   = []
     all_metadata = []
+    kept_pages   = []
 
     for page in pages:
+        if is_low_value_page(page["text"]):
+            print(f"   ⊘ skipped low-value page: {page['title'] or page['url']}")
+            continue
+        kept_pages.append(page)
         person = tag_person(page["url"], page["title"])
-        chunks = chunk_text(page["text"], CHUNK_SIZE, CHUNK_OVERLAP)
+        chunks = chunk_text(page["text"], CHUNK_SIZE)
         for chunk in chunks:
             all_chunks.append(chunk)
             all_metadata.append({
@@ -595,7 +715,9 @@ def build_index(pages: list[dict]):
                 "person": person,
             })
 
-    print(f"   → {len(all_chunks):,} chunks from {len(pages):,} pages")
+    skipped = len(pages) - len(kept_pages)
+    print(f"   → {len(all_chunks):,} chunks from {len(kept_pages):,} pages "
+          f"({skipped:,} low-value pages skipped)")
 
     # Tag every chunk with canonical concept labels via Gemini
     tag_all_chunks(all_chunks, all_metadata)
@@ -603,13 +725,14 @@ def build_index(pages: list[dict]):
     # Build a page lookup: url → {title, text}
     # Full page text is stored so app.py can serve coherent passages
     # rather than stitching together disconnected chunks.
+    # Only kept (non-low-value) pages are included.
     page_lookup = {
         p["url"]: {
             "title":  p["title"],
             "text":   p["text"],
             "person": tag_person(p["url"], p["title"]),
         }
-        for p in pages
+        for p in kept_pages
     }
 
     # Save chunks + metadata + full page texts
@@ -647,7 +770,7 @@ if __name__ == "__main__":
     print("=" * 60)
     print(f"  Site   : {BASE_URL}")
     print(f"  Delay  : {CRAWL_DELAY}s between requests")
-    print(f"  Chunks : {CHUNK_SIZE} words, {CHUNK_OVERLAP} word overlap")
+    print(f"  Chunks : paragraph-packed, ~{CHUNK_SIZE} words target")
     print()
 
     if os.path.exists(CRAWL_CACHE_FILE):

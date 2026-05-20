@@ -246,7 +246,7 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
             {/* Skeleton */}
             {loading && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {[1, 2, 3, 4, 5, 6].map(i => <SkeletonCard key={i} />)}
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => <SkeletonCard key={i} />)}
               </div>
             )}
 
@@ -267,7 +267,7 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
                   {results.map((r, i) => {
                     const meta       = PERSON_META[r.person] || PERSON_META.general;
                     const isSelected = selected === r;
-                    const summary    = r.summary || r.title;
+                    const snippet    = r.snippet || excerpt(r.text);
                     return (
                       <button
                         key={i}
@@ -288,30 +288,34 @@ export default function SearchView({ activePerson, session, initialQuery, onSear
                               </span>
                             )}
                           </div>
-                          {i === 0 && (
-                            <span className="flex-shrink-0 text-[10px] font-semibold text-saffron-600 bg-saffron-50 border border-saffron-200 px-1.5 py-0.5 rounded-full">
-                              Top match
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            {r.matches > 1 && (
+                              <span
+                                title={`${r.matches} passages on this page matched your search`}
+                                className="text-[10px] font-semibold text-stone-500 bg-stone-100 border border-stone-200 px-1.5 py-0.5 rounded-full"
+                              >
+                                {r.matches} passages
+                              </span>
+                            )}
+                            {i === 0 && (
+                              <span className="text-[10px] font-semibold text-saffron-600 bg-saffron-50 border border-saffron-200 px-1.5 py-0.5 rounded-full">
+                                Top match
+                              </span>
+                            )}
+                          </div>
                         </div>
 
-                        {/* AI summary — the card headline */}
+                        {/* Source title — the card headline */}
                         <p className="text-sm font-medium text-stone-800 leading-snug mb-3">
-                          {summary}
+                          {r.title}
                         </p>
 
-                        {/* Highlighted key passage */}
-                        {r.highlight ? (
-                          <blockquote className="flex-1 border-l-2 border-saffron-400 bg-saffron-50 pl-3 pr-2 py-2 rounded-r-lg">
-                            <p className="text-xs text-stone-700 leading-relaxed font-serif italic">
-                              "{r.highlight}"
-                            </p>
-                          </blockquote>
-                        ) : (
-                          <p className="text-xs text-stone-500 leading-relaxed font-serif italic flex-1">
-                            "{excerpt(r.text)}"
+                        {/* Most query-relevant snippet from the passage */}
+                        <blockquote className="flex-1 border-l-2 border-saffron-400 bg-saffron-50 pl-3 pr-2 py-2 rounded-r-lg">
+                          <p className="text-xs text-stone-700 leading-relaxed font-serif italic">
+                            "{snippet}"
                           </p>
-                        )}
+                        </blockquote>
 
                         {/* Footer: breadcrumb link + read more */}
                         <div className="mt-3 flex items-center justify-between gap-2">
