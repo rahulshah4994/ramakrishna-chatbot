@@ -4,6 +4,7 @@ embeddings.npy
 embeddings_voyage.npy
 embeddings_gte.npy
 crawl_cache.json
+search_timings.log
 
 # ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/

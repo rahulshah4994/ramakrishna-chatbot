@@ -18,6 +18,9 @@ To upload them: Supabase Dashboard → Storage → index bucket → upload both 
 import os
 import re
 import json
+import time
+import threading
+from datetime import datetime, timezone
 from functools import wraps
 import numpy as np
 import urllib.request
@@ -49,8 +52,8 @@ VOYAGE_API_KEY    = os.environ.get("VOYAGE_API_KEY", "")
 # Longer 8192-token context than BGE, non-instruction, needs trust_remote_code.
 # Separate space from BGE; "gte" mode needs embeddings_gte.npy (embed_gte.py).
 GTE_MODEL         = "Alibaba-NLP/gte-large-en-v1.5"
-TOP_K             = 72      # candidates fused by RRF and fed to the reranker
-TOP_K_FINAL       = 24      # distinct pages returned to the client
+TOP_K             = 250     # candidates fused by RRF and fed to the reranker
+TOP_K_FINAL       = 120     # distinct pages returned to the client (UI paginates)
 # Fast, no-thinking model — used only to map a query onto canonical tags.
 GEMINI_TAG_MODEL  = "gemini-2.5-flash-lite"
 
@@ -65,6 +68,32 @@ EMBEDDINGS_VOYAGE_FILE = os.path.join(_ROOT, "embeddings_voyage.npy")
 # Optional GTE embedding index (built by embed_gte.py). Same role as the
 # Voyage file, but for the alternative local GTE model.
 EMBEDDINGS_GTE_FILE = os.path.join(_ROOT, "embeddings_gte.npy")
+
+# Per-query phase timings (JSON lines, one record per /search call).
+TIMINGS_LOG_FILE = os.path.join(_ROOT, "search_timings.log")
+_timings_lock = threading.Lock()
+
+
+class _Phase:
+    """Context manager: records elapsed ms into `timings[name]`."""
+    def __init__(self, timings: dict, name: str):
+        self.timings = timings
+        self.name    = name
+    def __enter__(self):
+        self._t0 = time.perf_counter()
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        self.timings[self.name] = round((time.perf_counter() - self._t0) * 1000, 2)
+
+
+def _log_search_timings(record: dict) -> None:
+    """Append one JSON line to TIMINGS_LOG_FILE (lock-protected for threaded Flask)."""
+    try:
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        with _timings_lock, open(TIMINGS_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception as e:
+        print(f"[timings] failed to write log: {e}")
 
 # Supabase Storage — public bucket called "index"
 SUPABASE_URL    = os.environ.get("SUPABASE_URL", "").rstrip("/")
@@ -224,7 +253,8 @@ def embed_query_gte(query: str, embed_model) -> np.ndarray:
 def search(query: str, q_emb, chunks, metadata, embeddings,
            person_indices, reranker, bm25, bm25_tags,
            person_filter: str = None, query_tags: list[str] | None = None,
-           top_k: int = TOP_K, top_k_final: int = TOP_K_FINAL) -> list[dict]:
+           top_k: int = TOP_K, top_k_final: int = TOP_K_FINAL,
+           timings: dict | None = None) -> list[dict]:
     """
     Hybrid BM25 + semantic search with RRF fusion, then cross-encoder reranking.
 
@@ -239,22 +269,27 @@ def search(query: str, q_emb, chunks, metadata, embeddings,
                 raw query tokens — this is the concept-level retrieval signal.
     """
     LOG_K = 8   # top-K shown per signal in the log
+    if timings is None:
+        timings = {}
     print(f"\n[search] ════════════════════════════════════════════════════")
     print(f"[search] query       : {query!r}  (person={person_filter})")
     print(f"[search] query_tags  : {query_tags}")
 
     # Semantic scores across all chunks
-    sem_scores = embeddings @ q_emb
+    with _Phase(timings, "sem_score"):
+        sem_scores = embeddings @ q_emb
 
     # BM25 scores — full text
     tokens = re.findall(r'\w+', query.lower())
     print(f"[search] BM25 tokens : {tokens}")
-    bm25_scores = np.array(bm25.get_scores(tokens), dtype="float32")
+    with _Phase(timings, "bm25_text"):
+        bm25_scores = np.array(bm25.get_scores(tokens), dtype="float32")
 
     # BM25 scores — canonical tags. Use LLM-mapped tags when available;
     # otherwise fall back to raw query tokens (e.g. exact-named entities).
     tag_tokens = query_tags if query_tags else tokens
-    tag_scores = np.array(bm25_tags.get_scores(tag_tokens), dtype="float32") if bm25_tags else np.zeros(len(chunks))
+    with _Phase(timings, "bm25_tags"):
+        tag_scores = np.array(bm25_tags.get_scores(tag_tokens), dtype="float32") if bm25_tags else np.zeros(len(chunks))
 
     # Person filter: mask out irrelevant chunks with -inf so they rank last
     if person_filter and person_filter in person_indices:
@@ -265,9 +300,10 @@ def search(query: str, q_emb, chunks, metadata, embeddings,
         tag_scores  = np.where(mask, tag_scores,  -np.inf)
 
     # Top-K from each retriever
-    sem_top  = np.argsort(sem_scores)[::-1][:top_k]
-    bm25_top = np.argsort(bm25_scores)[::-1][:top_k]
-    tag_top  = np.argsort(tag_scores)[::-1][:top_k]
+    with _Phase(timings, "topk_sort"):
+        sem_top  = np.argsort(sem_scores)[::-1][:top_k]
+        bm25_top = np.argsort(bm25_scores)[::-1][:top_k]
+        tag_top  = np.argsort(tag_scores)[::-1][:top_k]
 
     print(f"\n[search] ── Semantic (BGE) top {LOG_K} ─────────────────────────")
     for i in sem_top[:LOG_K]:
@@ -280,20 +316,21 @@ def search(query: str, q_emb, chunks, metadata, embeddings,
         print(_fmt_row(int(i), float(tag_scores[int(i)]), metadata))
 
     # Reciprocal Rank Fusion (RRF, k=60) across all three signals
-    RRF_K     = 60
-    sem_rank  = {int(i): r for r, i in enumerate(sem_top)}
-    bm25_rank = {int(i): r for r, i in enumerate(bm25_top)}
-    tag_rank  = {int(i): r for r, i in enumerate(tag_top)}
-    all_idxs  = set(sem_top.tolist()) | set(bm25_top.tolist()) | set(tag_top.tolist())
-    rrf = {
-        idx: (
-            1 / (RRF_K + sem_rank.get(idx,  top_k)) +
-            1 / (RRF_K + bm25_rank.get(idx, top_k)) +
-            1 / (RRF_K + tag_rank.get(idx,  top_k))
-        )
-        for idx in all_idxs
-    }
-    top_indices = sorted(rrf.keys(), key=lambda i: rrf[i], reverse=True)[:top_k]
+    with _Phase(timings, "rrf"):
+        RRF_K     = 60
+        sem_rank  = {int(i): r for r, i in enumerate(sem_top)}
+        bm25_rank = {int(i): r for r, i in enumerate(bm25_top)}
+        tag_rank  = {int(i): r for r, i in enumerate(tag_top)}
+        all_idxs  = set(sem_top.tolist()) | set(bm25_top.tolist()) | set(tag_top.tolist())
+        rrf = {
+            idx: (
+                1 / (RRF_K + sem_rank.get(idx,  top_k)) +
+                1 / (RRF_K + bm25_rank.get(idx, top_k)) +
+                1 / (RRF_K + tag_rank.get(idx,  top_k))
+            )
+            for idx in all_idxs
+        }
+        top_indices = sorted(rrf.keys(), key=lambda i: rrf[i], reverse=True)[:top_k]
 
     print(f"\n[search] ── After RRF fusion top {LOG_K} ──────────────────────")
     for i in top_indices[:LOG_K]:
@@ -313,23 +350,25 @@ def search(query: str, q_emb, chunks, metadata, embeddings,
 
     # Cross-encoder reranking: reads (query, chunk) together for better relevance
     if reranker and candidates:
-        pairs         = [(query, c["text"]) for c in candidates]
-        rerank_scores = reranker.predict(pairs)
-        for c, s in zip(candidates, rerank_scores):
-            c["score"] = float(s)
-        candidates.sort(key=lambda x: x["score"], reverse=True)
+        with _Phase(timings, "rerank"):
+            pairs         = [(query, c["text"]) for c in candidates]
+            rerank_scores = reranker.predict(pairs)
+            for c, s in zip(candidates, rerank_scores):
+                c["score"] = float(s)
+            candidates.sort(key=lambda x: x["score"], reverse=True)
 
     # Collapse to one card per page: keep each page's best-scoring chunk and
     # count how many of its chunks matched — a relevance signal for the UI.
-    by_url: dict[str, dict] = {}
-    for c in candidates:
-        existing = by_url.get(c["url"])
-        if existing:
-            existing["matches"] += 1
-        else:
-            c["matches"] = 1
-            by_url[c["url"]] = c
-    final = list(by_url.values())[:top_k_final]
+    with _Phase(timings, "dedup"):
+        by_url: dict[str, dict] = {}
+        for c in candidates:
+            existing = by_url.get(c["url"])
+            if existing:
+                existing["matches"] += 1
+            else:
+                c["matches"] = 1
+                by_url[c["url"]] = c
+        final = list(by_url.values())[:top_k_final]
 
     print(f"\n[search] ── Final: {len(final)} pages (deduped from {len(candidates)} chunks) ──")
     for c in final:
@@ -489,50 +528,86 @@ def search_endpoint():
 
     print(f"\n[/search] ▶ user query: {query!r}  person={person_filter}  mode={mode}")
 
+    timings: dict = {}
+    t_total = time.perf_counter()
+
     query_tags: list[str] | None = None
-    try:
-        query_tags = expand_query_to_tags(query, _canonical_tags)
-        print(f"[/search] mapped tags: {query_tags}")
-    except Exception as e:
-        print(f"[/search] tag mapping failed, falling back to raw tokens: {e}")
+    with _Phase(timings, "tag_map"):
+        try:
+            query_tags = expand_query_to_tags(query, _canonical_tags)
+            print(f"[/search] mapped tags: {query_tags}")
+        except Exception as e:
+            print(f"[/search] tag mapping failed, falling back to raw tokens: {e}")
 
     # Pick the embedding space: BGE (default), GTE, or Voyage API. Never mixed —
     # the query vector and the chunk matrix always come from the same space.
-    if mode == "api":
-        try:
-            q_emb = embed_query_voyage(query)
-        except Exception as e:
-            print(f"[/search] Voyage query embedding failed: {e}")
-            return jsonify({
-                "error": "Failed to embed the query via the Voyage API. "
-                         "Switch to another embedding mode or try again."
-            }), 502
-        embeddings_matrix = _embeddings_voyage
-    elif mode == "gte":
-        q_emb = embed_query_gte(query, _embed_model_gte)
-        embeddings_matrix = _embeddings_gte
-    else:
-        q_emb = embed_query_bge(query, _embed_model)
-        embeddings_matrix = _embeddings
+    with _Phase(timings, "query_embed"):
+        if mode == "api":
+            try:
+                q_emb = embed_query_voyage(query)
+            except Exception as e:
+                print(f"[/search] Voyage query embedding failed: {e}")
+                return jsonify({
+                    "error": "Failed to embed the query via the Voyage API. "
+                             "Switch to another embedding mode or try again."
+                }), 502
+            embeddings_matrix = _embeddings_voyage
+        elif mode == "gte":
+            q_emb = embed_query_gte(query, _embed_model_gte)
+            embeddings_matrix = _embeddings_gte
+        else:
+            q_emb = embed_query_bge(query, _embed_model)
+            embeddings_matrix = _embeddings
 
-    results  = search(query, q_emb, _chunks, _metadata, embeddings_matrix,
-                      _person_indices, _reranker, _bm25, _bm25_tags,
-                      person_filter, query_tags=query_tags)
+    with _Phase(timings, "search_total"):
+        results = search(query, q_emb, _chunks, _metadata, embeddings_matrix,
+                         _person_indices, _reranker, _bm25, _bm25_tags,
+                         person_filter, query_tags=query_tags, timings=timings)
     print(f"[/search] ✓ returning {len(results)} results to client")
 
-    return jsonify({
-        "results": [
-            {
-                "text":    r["text"],
-                "title":   r["title"],
-                "url":     r["url"],
-                "person":  _metadata[r["idx"]].get("person", "general"),
-                "matches": r["matches"],
-                "snippet": extract_snippet(query, r["text"], query_tags),
-            }
-            for r in results
-        ]
+    def _build(r):
+        snippet = extract_snippet(query, r["text"], query_tags)
+        # Drawer matches `highlight` inside the original chunk text, so strip
+        # the snippet's ellipsis decorations before using it as the anchor.
+        highlight = snippet.strip("… ").rstrip("…").strip()
+        return {
+            "text":      r["text"],
+            "title":     r["title"],
+            "url":       r["url"],
+            "person":    _metadata[r["idx"]].get("person", "general"),
+            "matches":   r["matches"],
+            "snippet":   snippet,
+            "highlight": highlight,
+        }
+
+    with _Phase(timings, "snippet"):
+        payload = [_build(r) for r in results]
+
+    timings["total"] = round((time.perf_counter() - t_total) * 1000, 2)
+
+    _log_search_timings({
+        "ts":        datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "query":     query,
+        "mode":      mode,
+        "person":    person_filter,
+        "n_results": len(payload),
+        "timings_ms": timings,
     })
+    print(
+        "[timings] "
+        f"total={timings.get('total', 0):.0f}ms  "
+        f"tag_map={timings.get('tag_map', 0):.0f}  "
+        f"q_emb={timings.get('query_embed', 0):.0f}  "
+        f"sem={timings.get('sem_score', 0):.0f}  "
+        f"bm25t={timings.get('bm25_text', 0):.0f}  "
+        f"bm25g={timings.get('bm25_tags', 0):.0f}  "
+        f"rrf={timings.get('rrf', 0):.0f}  "
+        f"rerank={timings.get('rerank', 0):.0f}  "
+        f"dedup={timings.get('dedup', 0):.0f}  "
+        f"snip={timings.get('snippet', 0):.0f}"
+    )
+
+    return jsonify({"results": payload})
 
 
 # ─── Startup (also called by gunicorn) ───────────────────────────────────────
