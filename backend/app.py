@@ -5,7 +5,6 @@ Start with:
     cd backend && python app.py
 
 Requires in .env (or Railway environment variables):
-  - GOOGLE_API_KEY        — from https://aistudio.google.com/app/apikey
   - SUPABASE_JWT_SECRET   — Supabase Dashboard → Settings → API → JWT Secret
   - SUPABASE_URL          — Supabase Dashboard → Settings → API → Project URL
   - FRONTEND_URL          — deployed frontend URL (for CORS)
@@ -28,7 +27,6 @@ from flask import Flask, request, jsonify, g
 from flask_cors import CORS
 from sentence_transformers import SentenceTransformer, CrossEncoder
 from rank_bm25 import BM25Okapi
-import google.generativeai as genai
 import jwt as pyjwt
 from dotenv import load_dotenv
 
@@ -52,10 +50,10 @@ VOYAGE_API_KEY    = os.environ.get("VOYAGE_API_KEY", "")
 # Longer 8192-token context than BGE, non-instruction, needs trust_remote_code.
 # Separate space from BGE; "gte" mode needs embeddings_gte.npy (embed_gte.py).
 GTE_MODEL         = "Alibaba-NLP/gte-large-en-v1.5"
-TOP_K             = 250     # candidates fused by RRF and fed to the reranker
+TOP_K             = 80      # candidates fused by RRF and fed to the reranker
 TOP_K_FINAL       = 120     # distinct pages returned to the client (UI paginates)
-# Fast, no-thinking model — used only to map a query onto canonical tags.
-GEMINI_TAG_MODEL  = "gemini-2.5-flash-lite"
+# How many canonical tags the local cosine mapper picks per query.
+TAG_MAP_TOP_K     = 6
 
 # Index files are built by crawl_and_index.py in the project root
 _HERE           = os.path.dirname(__file__)
@@ -264,7 +262,7 @@ def search(query: str, q_emb, chunks, metadata, embeddings,
     Both must come from the SAME embedding space (local BGE or Voyage API).
     `query` is still the raw text, used for BM25 tokens and the reranker.
 
-    query_tags: canonical tags mapped from the question by expand_query_to_tags().
+    query_tags: canonical tags mapped from the question by map_query_to_tags_local().
                 When provided, tag-BM25 scores against these tags instead of the
                 raw query tokens — this is the concept-level retrieval signal.
     """
@@ -394,43 +392,62 @@ def embed_query_voyage(query: str) -> np.ndarray:
     return q_emb
 
 
-def expand_query_to_tags(question: str, canonical_tags: list[str]) -> list[str]:
+def build_tag_centroids(
+    embeddings_matrix: np.ndarray,
+    metadata: list[dict],
+    canonical_tags: list[str],
+) -> tuple[np.ndarray, list[str]]:
     """
-    Map a user question to 3-8 canonical tags from the taxonomy. Returned
-    tags become the BM25-tag query, so retrieval matches passages by
-    *concept* rather than by surface words (e.g. "I feel hopeless" → despair,
-    surrender, faith). Output is filtered to the canonical vocabulary.
-    """
-    vocab = ", ".join(canonical_tags)
-    prompt = (
-        "You are mapping a user's spiritual question to canonical tags from a fixed "
-        "vocabulary so we can retrieve relevant passages from the teachings of Sri "
-        "Ramakrishna, Swami Vivekananda, and Sri Sarada Devi.\n\n"
-        f"VOCABULARY (use ONLY these tags, exact spelling):\n{vocab}\n\n"
-        "INSTRUCTIONS:\n"
-        "- Pick 3-8 tags that best capture the question's topic.\n"
-        "- Prefer specific tags over generic ones.\n"
-        "- Output ONLY a comma-separated list of tags. No prose, no numbering.\n\n"
-        f"QUESTION: {question}\n\nTAGS:"
-    )
-    model    = genai.GenerativeModel(GEMINI_TAG_MODEL)
-    response = model.generate_content(prompt)
-    raw = response.text.strip()
-    # Strip code fences / quotes / leading "TAGS:" if Gemini adds them
-    raw = re.sub(r"^```\w*|```$", "", raw).strip().strip("`").strip()
-    raw = re.sub(r"^tags?:\s*", "", raw, flags=re.I)
+    Build a tag centroid matrix from the LLM-applied per-chunk tags.
 
-    valid = set(canonical_tags)
-    seen: set[str] = set()
-    tags: list[str] = []
-    for t in raw.split(","):
-        t = t.strip().strip("\"'.").lower()
-        if t in valid and t not in seen:
-            seen.add(t)
-            tags.append(t)
-    if not tags:
-        raise ValueError(f"no canonical tags parsed from response: {raw!r}")
-    return tags
+    For each canonical tag T, take the mean of the embeddings of every chunk
+    whose metadata contains T, then L2-normalise. The resulting unit vector
+    *is* the tag's prototype in the same embedding space — no extra model
+    inference needed: the LLM's tagging in tagging_cache.json already did the
+    labelling, and the average of those chunks' embeddings is the tag's
+    semantic centroid.
+
+    Returns (centroids, tag_order) where centroids[i] corresponds to
+    tag_order[i]. Tags applied to zero chunks (rare, but possible after a
+    re-tag) are skipped so they never match.
+
+    Must be called per embedding space — BGE centroids cannot be compared
+    against a Voyage or GTE query vector.
+    """
+    tag_to_idxs: dict[str, list[int]] = {}
+    for i, m in enumerate(metadata):
+        for t in m.get("tags", []):
+            tag_to_idxs.setdefault(t, []).append(i)
+
+    centroids: list[np.ndarray] = []
+    order:     list[str]        = []
+    for tag in canonical_tags:
+        idxs = tag_to_idxs.get(tag)
+        if not idxs:
+            continue
+        c = embeddings_matrix[idxs].mean(axis=0)
+        n = float(np.linalg.norm(c)) or 1.0
+        centroids.append((c / n).astype("float32"))
+        order.append(tag)
+
+    return np.vstack(centroids).astype("float32"), order
+
+
+def map_query_to_tags_local(
+    q_emb: np.ndarray,
+    tag_centroids: np.ndarray,
+    tag_order: list[str],
+    top_k: int = TAG_MAP_TOP_K,
+) -> list[str]:
+    """
+    Map a query embedding to its top-K canonical tags by cosine similarity to
+    tag centroids. Sub-millisecond — replaces a 1-7 second Gemini round-trip.
+
+    q_emb and tag_centroids must come from the SAME embedding space.
+    """
+    sims = tag_centroids @ q_emb
+    top  = np.argsort(sims)[::-1][:top_k]
+    return [tag_order[int(i)] for i in top]
 
 
 # ─── Flask App ────────────────────────────────────────────────────────────────
@@ -444,6 +461,12 @@ CORS(app, origins=[
 
 # Globals populated at startup
 _chunks = _metadata = _embeddings = _embed_model = _pages = _person_indices = _reranker = _bm25 = _bm25_tags = _canonical_tags = None
+# Tag centroids per embedding space (rows ↔ tag_order). Built from chunks whose
+# LLM tags (tagging_cache.json → metadata) name each canonical tag.
+_tag_centroids_bge:    np.ndarray | None = None
+_tag_centroids_gte:    np.ndarray | None = None
+_tag_centroids_voyage: np.ndarray | None = None
+_tag_order:            list[str] | None  = None   # shared across spaces
 # Voyage-API chunk embeddings — None unless embeddings_voyage.npy is present.
 _embeddings_voyage = None
 # GTE local model + chunk embeddings — None unless embeddings_gte.npy is present.
@@ -531,16 +554,8 @@ def search_endpoint():
     timings: dict = {}
     t_total = time.perf_counter()
 
-    query_tags: list[str] | None = None
-    with _Phase(timings, "tag_map"):
-        try:
-            query_tags = expand_query_to_tags(query, _canonical_tags)
-            print(f"[/search] mapped tags: {query_tags}")
-        except Exception as e:
-            print(f"[/search] tag mapping failed, falling back to raw tokens: {e}")
-
     # Pick the embedding space: BGE (default), GTE, or Voyage API. Never mixed —
-    # the query vector and the chunk matrix always come from the same space.
+    # the query vector, chunk matrix, and tag centroids all come from the same space.
     with _Phase(timings, "query_embed"):
         if mode == "api":
             try:
@@ -552,12 +567,23 @@ def search_endpoint():
                              "Switch to another embedding mode or try again."
                 }), 502
             embeddings_matrix = _embeddings_voyage
+            tag_centroids     = _tag_centroids_voyage
         elif mode == "gte":
             q_emb = embed_query_gte(query, _embed_model_gte)
             embeddings_matrix = _embeddings_gte
+            tag_centroids     = _tag_centroids_gte
         else:
             q_emb = embed_query_bge(query, _embed_model)
             embeddings_matrix = _embeddings
+            tag_centroids     = _tag_centroids_bge
+
+    # Local tag mapping: cosine(query, tag-centroid). Replaces the prior Gemini
+    # round-trip (1-7s) with a sub-millisecond matrix-vector product.
+    query_tags: list[str] | None = None
+    with _Phase(timings, "tag_map"):
+        if tag_centroids is not None and _tag_order:
+            query_tags = map_query_to_tags_local(q_emb, tag_centroids, _tag_order)
+            print(f"[/search] mapped tags: {query_tags}")
 
     with _Phase(timings, "search_total"):
         results = search(query, q_emb, _chunks, _metadata, embeddings_matrix,
@@ -618,7 +644,7 @@ def _load_voyage_embeddings():
     Absent → _embeddings_voyage stays None and "api" mode is disabled; local
     mode is unaffected either way.
     """
-    global _embeddings_voyage
+    global _embeddings_voyage, _tag_centroids_voyage
     if not os.path.exists(EMBEDDINGS_VOYAGE_FILE):
         _embeddings_voyage = None
         print("ℹ️  embeddings_voyage.npy not found — Voyage 'api' mode disabled. "
@@ -629,6 +655,8 @@ def _load_voyage_embeddings():
     norms[norms == 0] = 1
     emb /= norms
     _embeddings_voyage = emb
+    if _canonical_tags:
+        _tag_centroids_voyage, _ = build_tag_centroids(emb, _metadata, _canonical_tags)
     print(f"✅  Loaded embeddings_voyage.npy — Voyage 'api' mode ready "
           f"({emb.shape[0]:,} chunks, dim {emb.shape[1]})")
 
@@ -640,7 +668,7 @@ def _load_gte_embeddings():
     mode is disabled, and the (large) GTE model is NOT loaded — so it costs no
     RAM unless actually in use.
     """
-    global _embeddings_gte, _embed_model_gte
+    global _embeddings_gte, _embed_model_gte, _tag_centroids_gte
     if not os.path.exists(EMBEDDINGS_GTE_FILE):
         _embeddings_gte = None
         print("ℹ️  embeddings_gte.npy not found — GTE 'gte' mode disabled. "
@@ -654,21 +682,18 @@ def _load_gte_embeddings():
     print("🤖 Loading GTE embedding model…", end=" ", flush=True)
     _embed_model_gte = SentenceTransformer(GTE_MODEL, trust_remote_code=True)
     print("✅")
+    if _canonical_tags:
+        _tag_centroids_gte, _ = build_tag_centroids(emb, _metadata, _canonical_tags)
     print(f"✅  Loaded embeddings_gte.npy — GTE 'gte' mode ready "
           f"({emb.shape[0]:,} chunks, dim {emb.shape[1]})")
 
 
 def _startup():
-    global _chunks, _metadata, _embeddings, _pages, _person_indices, _embed_model, _reranker, _bm25, _bm25_tags, _canonical_tags
+    global _chunks, _metadata, _embeddings, _pages, _person_indices, _embed_model, _reranker, _bm25, _bm25_tags, _canonical_tags, _tag_centroids_bge, _tag_order
 
-    missing = []
-    if not os.environ.get("GOOGLE_API_KEY"):      missing.append("GOOGLE_API_KEY")
-    if not os.environ.get("SUPABASE_JWT_SECRET"): missing.append("SUPABASE_JWT_SECRET")
-    if missing:
-        print(f"❌  Missing env vars: {', '.join(missing)}")
+    if not os.environ.get("SUPABASE_JWT_SECRET"):
+        print("❌  Missing env var: SUPABASE_JWT_SECRET")
         exit(1)
-
-    genai.configure(api_key=os.environ["GOOGLE_API_KEY"])
 
     _download_index_files()
     _chunks, _metadata, _embeddings, _pages, _person_indices = load_index()
@@ -687,10 +712,14 @@ def _startup():
     tokenized_tags = [re.findall(r'\w+', s) for s in tag_strings]
     _bm25_tags = BM25Okapi(tokenized_tags) if any(tokenized_tags) else None
     tagged = sum(1 for m in _metadata if m.get("tags"))
-    # Canonical vocabulary = every distinct tag ever applied to a chunk. Used
-    # by expand_query_to_tags() to constrain Gemini's output to known tags.
+    # Canonical vocabulary = every distinct tag ever applied to a chunk by the
+    # LLM (cached in tagging_cache.json). Used as the row order for tag-centroid
+    # matrices, so a query→tags mapping is just a matrix-vector cosine product.
     _canonical_tags = sorted({t for m in _metadata for t in m.get("tags", [])})
     print(f"✅  ({tagged:,}/{len(_metadata):,} chunks tagged, {len(_canonical_tags)} unique tags)")
+    print("🧭 Building tag centroids (BGE)…", end=" ", flush=True)
+    _tag_centroids_bge, _tag_order = build_tag_centroids(_embeddings, _metadata, _canonical_tags)
+    print(f"✅  ({len(_tag_order)} tags with ≥1 chunk)")
     _load_voyage_embeddings()
     _load_gte_embeddings()
     print("\n🌸 Backend ready\n")
